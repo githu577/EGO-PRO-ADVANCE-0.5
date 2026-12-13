@@ -1,3 +1,71 @@
+// Message counts are bumped in memory immediately (so /count is always
+// exact) and persisted to DB in batches — was a full members-array DB
+// write through the serial queue on EVERY message.
+const pendingCounts = new Map(); // threadID -> Map(senderID -> delta not yet persisted)
+const creatingMembers = new Set();
+let pendingTotal = 0;
+let flushTimer = null;
+let countThreadsData = null;
+
+function scheduleCountFlush() {
+	if (pendingTotal >= 50) {
+		flushCounts();
+		return;
+	}
+	if (flushTimer)
+		return;
+	flushTimer = setTimeout(flushCounts, 5000);
+	if (flushTimer.unref)
+		flushTimer.unref();
+}
+
+async function flushCounts() {
+	if (flushTimer) {
+		clearTimeout(flushTimer);
+		flushTimer = null;
+	}
+	if (!countThreadsData || pendingCounts.size === 0)
+		return;
+	const batch = new Map(pendingCounts);
+	pendingCounts.clear();
+	pendingTotal = 0;
+	for (const [threadID, deltas] of batch) {
+		const threadInMem = global.db.allThreadData.find(t => t.threadID == threadID);
+		if (!threadInMem)
+			continue;
+		try {
+			const membersSnapshot = JSON.parse(JSON.stringify(threadInMem.members || []));
+			await countThreadsData.set(threadID, membersSnapshot, "members");
+			// set() replaces the in-memory thread object; counts that arrived
+			// during the write were applied to the old object — re-apply them
+			const during = pendingCounts.get(threadID);
+			if (during) {
+				const current = global.db.allThreadData.find(t => t.threadID == threadID);
+				if (current && Array.isArray(current.members)) {
+					for (const [senderID, delta] of during) {
+						const member = current.members.find(user => user.userID == senderID);
+						if (member)
+							member.count = (member.count || 0) + delta;
+					}
+				}
+			}
+		} catch {
+			// persistence failed: re-queue deltas, in-memory counts stay correct
+			let retry = pendingCounts.get(threadID);
+			if (!retry) {
+				retry = new Map();
+				pendingCounts.set(threadID, retry);
+			}
+			for (const [senderID, delta] of deltas) {
+				retry.set(senderID, (retry.get(senderID) || 0) + delta);
+				pendingTotal += delta;
+			}
+		}
+	}
+	if (pendingCounts.size > 0)
+		scheduleCountFlush();
+}
+
 module.exports = {
 	config: {
 		name: "count",
@@ -146,20 +214,50 @@ module.exports = {
 
 	onChat: async ({ usersData, threadsData, event }) => {
 		const { senderID, threadID } = event;
-		const members = await threadsData.get(threadID, "members");
-		const findMember = members.find(user => user.userID == senderID);
+		countThreadsData = threadsData;
+		const threadInMem = global.db.allThreadData.find(t => t.threadID == threadID);
+		const findMember = threadInMem && Array.isArray(threadInMem.members)
+			? threadInMem.members.find(user => user.userID == senderID)
+			: null;
 		if (!findMember) {
-			members.push({
-				userID: senderID,
-				name: await usersData.getName(senderID),
-				nickname: null,
-				inGroup: true,
-				count: 1
-			});
+			// rare path (new member / thread not loaded): original behaviour,
+			// fire-and-forget so it never delays other hooks
+			const key = `${threadID}:${senderID}`;
+			if (creatingMembers.has(key))
+				return;
+			creatingMembers.add(key);
+			(async () => {
+				try {
+					const members = await threadsData.get(threadID, "members");
+					const member = members.find(user => user.userID == senderID);
+					if (!member) {
+						members.push({
+							userID: senderID,
+							name: await usersData.getName(senderID),
+							nickname: null,
+							inGroup: true,
+							count: 1
+						});
+					}
+					else
+						member.count += 1;
+					await threadsData.set(threadID, members, "members");
+				} catch { }
+				finally {
+					creatingMembers.delete(key);
+				}
+			})();
+			return;
 		}
-		else
-			findMember.count += 1;
-		await threadsData.set(threadID, members, "members");
+		findMember.count = (findMember.count || 0) + 1;
+		let deltas = pendingCounts.get(threadID);
+		if (!deltas) {
+			deltas = new Map();
+			pendingCounts.set(threadID, deltas);
+		}
+		deltas.set(senderID, (deltas.get(senderID) || 0) + 1);
+		pendingTotal++;
+		scheduleCountFlush();
 	}
 
 };

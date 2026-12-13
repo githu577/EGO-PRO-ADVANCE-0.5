@@ -18,6 +18,58 @@ const expToLevel = (exp, deltaNextLevel = deltaNext) => Math.floor((1 + Math.sqr
 const levelToExp = (level, deltaNextLevel = deltaNext) => Math.floor(((Math.pow(level, 2) - level) * deltaNextLevel) / 2);
 global.client.makeRankCard = makeRankCard;
 
+// Exp is bumped in memory immediately (so rank/rankup see it at once) and
+// persisted to DB in batches — was a queued DB write on EVERY message.
+const pendingExp = new Map(); // senderID -> delta not yet persisted
+let pendingExpTotal = 0;
+let expFlushTimer = null;
+let rankUsersData = null;
+
+function scheduleExpFlush() {
+	if (pendingExpTotal >= 50) {
+		flushExp();
+		return;
+	}
+	if (expFlushTimer)
+		return;
+	expFlushTimer = setTimeout(flushExp, 5000);
+	if (expFlushTimer.unref)
+		expFlushTimer.unref();
+}
+
+async function flushExp() {
+	if (expFlushTimer) {
+		clearTimeout(expFlushTimer);
+		expFlushTimer = null;
+	}
+	if (!rankUsersData || pendingExp.size === 0)
+		return;
+	const batch = new Map(pendingExp);
+	pendingExp.clear();
+	pendingExpTotal = 0;
+	for (const [senderID, delta] of batch) {
+		const userInMem = global.db.allUserData.find(u => u.userID == senderID);
+		if (!userInMem)
+			continue;
+		try {
+			await rankUsersData.set(senderID, { exp: userInMem.exp });
+			// set() replaces the in-memory user object; exp gained during the
+			// write was applied to the old object — re-apply it
+			const during = pendingExp.get(senderID);
+			if (during) {
+				const current = global.db.allUserData.find(u => u.userID == senderID);
+				if (current)
+					current.exp = (typeof current.exp == "number" ? current.exp : 0) + during;
+			}
+		} catch {
+			pendingExp.set(senderID, (pendingExp.get(senderID) || 0) + delta);
+			pendingExpTotal += delta;
+		}
+	}
+	if (pendingExp.size > 0)
+		scheduleExpFlush();
+}
+
 module.exports = {
 	config: {
 		name: "rank",
@@ -61,15 +113,25 @@ module.exports = {
 	},
 
 	onChat: async function ({ usersData, event }) {
-		let { exp } = await usersData.get(event.senderID);
-		if (isNaN(exp) || typeof exp != "number")
-			exp = 0;
-		try {
-			await usersData.set(event.senderID, {
-				exp: exp + 1
-			});
+		rankUsersData = usersData;
+		const userInMem = global.db.allUserData.find(u => u.userID == event.senderID);
+		if (!userInMem) {
+			// rare path (user not loaded yet): original behaviour
+			try {
+				let { exp } = await usersData.get(event.senderID);
+				if (isNaN(exp) || typeof exp != "number")
+					exp = 0;
+				await usersData.set(event.senderID, { exp: exp + 1 });
+			}
+			catch (e) { }
+			return;
 		}
-		catch (e) { }
+		if (isNaN(userInMem.exp) || typeof userInMem.exp != "number")
+			userInMem.exp = 0;
+		userInMem.exp += 1;
+		pendingExp.set(event.senderID, (pendingExp.get(event.senderID) || 0) + 1);
+		pendingExpTotal++;
+		scheduleExpFlush();
 	}
 };
 

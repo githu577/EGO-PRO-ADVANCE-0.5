@@ -45,11 +45,14 @@ module.exports = {
 	},
 
 	onChat: async function ({ threadsData, usersData, event, message, getLang }) {
-		const threadData = await threadsData.get(event.threadID);
+		// in-memory read: threadsData.get() cloneDeep'd the whole thread
+		// (all members) on every message just to check this flag
+		const threadData = global.db.allThreadData.find(t => t.threadID == event.threadID) || await threadsData.get(event.threadID);
 		const sendRankupMessage = threadData.settings.sendRankupMessage;
 		if (!sendRankupMessage)
 			return;
-		const { exp } = await usersData.get(event.senderID);
+		const userInMem = global.db.allUserData.find(u => u.userID == event.senderID);
+		const { exp } = userInMem || await usersData.get(event.senderID);
 		const currentLevel = expToLevel(exp);
 		if (currentLevel > expToLevel(exp - 1)) {
 			let customMessage = await threadsData.get(event.threadID, "data.rankup.message");

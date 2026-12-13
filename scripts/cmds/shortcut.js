@@ -267,7 +267,8 @@ module.exports = {
 	onChat: async ({ threadsData, message, event }) => {
 		const { threadID } = event;
 		const body = (event.body || '').toLowerCase();
-		const dataShortcut = await threadsData.get(threadID, 'data.shortcut', []);
+		const threadInMem = global.db.allThreadData.find(t => t.threadID == threadID);
+		const dataShortcut = threadInMem ? (threadInMem.data?.shortcut || []) : await threadsData.get(threadID, 'data.shortcut', []);
 		const findShortcut = dataShortcut.find(x => x.key === body);
 		let attachments = [];
 		if (findShortcut) {

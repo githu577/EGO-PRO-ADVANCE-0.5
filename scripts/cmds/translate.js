@@ -108,7 +108,9 @@ module.exports = {
 	},
 
 	onChat: async ({ event, threadsData }) => {
-		if (!await threadsData.get(event.threadID, "data.translate.autoTranslateWhenReaction"))
+		const threadInMem = global.db.allThreadData.find(t => t.threadID == event.threadID);
+		const autoTranslate = threadInMem ? threadInMem.data?.translate?.autoTranslateWhenReaction : await threadsData.get(event.threadID, "data.translate.autoTranslateWhenReaction");
+		if (!autoTranslate)
 			return;
 		global.GoatBot.onReaction.set(event.messageID, {
 			commandName: 'translate',

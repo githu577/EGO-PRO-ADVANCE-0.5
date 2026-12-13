@@ -221,8 +221,9 @@ module.exports = async function (databaseType, globalModel, fakeGraphql) {
 	}
 
 	function getAll(path, defaultValue, query) {
-		return new Promise(async function (resolve, reject) {
-			messageQueue.push(async function () {
+		return new Promise(function (resolve, reject) {
+			// sync wrapper (like get): read must not block the write queue
+			messageQueue.push(function () {
 				try {
 					let dataReturn = _.cloneDeep(global.db.allGlobalData);
 

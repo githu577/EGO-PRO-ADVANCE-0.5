@@ -5,6 +5,27 @@ if (!fs.existsSync(path)) {
   fs.writeFileSync(path, JSON.stringify({ status: true }, null, 2));
 }
 
+// status cached in memory (was readFileSync+JSON.parse on every message);
+// refreshed immediately on on/off toggle, otherwise re-read at most every 5s
+let cachedStatus = null;
+let cachedStatusAt = 0;
+function getStatus() {
+  const now = Date.now();
+  if (cachedStatus !== null && now - cachedStatusAt < 5000)
+    return cachedStatus;
+  cachedStatusAt = now;
+  try {
+    cachedStatus = JSON.parse(fs.readFileSync(path)).status === true;
+  } catch {
+    cachedStatus = true;
+  }
+  return cachedStatus;
+}
+function setStatus(val) {
+  cachedStatus = val;
+  cachedStatusAt = Date.now();
+}
+
 const seenQueue = [];
 const queuedThreads = new Set();
 let isProcessingQueue = false;
@@ -75,12 +96,14 @@ module.exports = {
 
     if (args[0].toLowerCase() === "on") {
       data.status = true;
+      setStatus(true);
       fs.writeFileSync(path, JSON.stringify(data, null, 2));
       return message.reply(box("AUTOSEEN", [
         "Status : ON ✦"
       ], "Autoseen is now enabled"));
     } else if (args[0].toLowerCase() === "off") {
       data.status = false;
+      setStatus(false);
       fs.writeFileSync(path, JSON.stringify(data, null, 2));
       return message.reply(box("AUTOSEEN", [
         "Status : OFF ◌"
@@ -94,8 +117,7 @@ module.exports = {
   // queued and processed one at a time with a randomized delay.
   onChat: async function ({ event, api }) {
     try {
-      const data = JSON.parse(fs.readFileSync(path));
-      if (data.status !== true) return;
+      if (!getStatus()) return;
       if (queuedThreads.has(event.threadID)) return;
 
       queuedThreads.add(event.threadID);

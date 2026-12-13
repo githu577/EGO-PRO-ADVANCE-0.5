@@ -120,13 +120,19 @@ function isBannedOrOnlyAdmin(userData, threadData, senderID, threadID, isGroup, 
 }
 
 
+const customLangCache = new Map();
 function createGetText2(langCode, pathCustomLang, prefix, command) {
 	const commandType = command.config.countDown ? "command" : "command event";
 	const commandName = command.config.name;
 	let customLang = {};
 	let getText2 = () => { };
-	if (fs.existsSync(pathCustomLang))
-		customLang = require(pathCustomLang)[commandName]?.text || {};
+	// require() was already cached by Node; only the existsSync hit disk
+	// on every hook of every message. Cache the loaded file per path.
+	if (!customLangCache.has(pathCustomLang))
+		customLangCache.set(pathCustomLang, fs.existsSync(pathCustomLang) ? require(pathCustomLang) : null);
+	const customLangFile = customLangCache.get(pathCustomLang);
+	if (customLangFile)
+		customLang = customLangFile[commandName]?.text || {};
 	if (command.langs || customLang || {}) {
 		getText2 = function (key, ...args) {
 			let lang = command.langs?.[langCode]?.[key] || customLang[key] || "";
@@ -137,6 +143,48 @@ function createGetText2(langCode, pathCustomLang, prefix, command) {
 		};
 	}
 	return getText2;
+}
+
+
+// autoseen toggle: cached, file re-read at most every 2 seconds
+// (was existsSync + readJsonSync on every single message)
+let autoseenCache = { on: true, checkedAt: 0 };
+function getAutoseenOn() {
+	const now = Date.now();
+	if (now - autoseenCache.checkedAt < 2000)
+		return autoseenCache.on;
+	autoseenCache.checkedAt = now;
+	try {
+		const autoseenPath = path.join(__dirname, "..", "..", "scripts/cmds/cache/autoseen.json");
+		autoseenCache.on = !fs.existsSync(autoseenPath) || (fs.readJsonSync(autoseenPath, { throws: false }) || { status: true }).status !== false;
+	} catch { }
+	return autoseenCache.on;
+}
+
+// analytics: accumulate counts in memory, one DB get+set per flush
+const analyticsPending = new Map();
+let analyticsTimer = null;
+function countAnalytics(globalData, commandName) {
+	analyticsPending.set(commandName, (analyticsPending.get(commandName) || 0) + 1);
+	if (analyticsTimer)
+		return;
+	analyticsTimer = setTimeout(async () => {
+		analyticsTimer = null;
+		const pending = new Map(analyticsPending);
+		analyticsPending.clear();
+		try {
+			const analytics = await globalData.get("analytics", "data", {});
+			for (const [name, count] of pending)
+				analytics[name] = (analytics[name] || 0) + count;
+			await globalData.set("analytics", analytics, "data");
+		} catch {
+			// put counts back so the next flush retries them
+			for (const [name, count] of pending)
+				analyticsPending.set(name, (analyticsPending.get(name) || 0) + count);
+		}
+	}, 10000);
+	if (analyticsTimer.unref)
+		analyticsTimer.unref();
 }
 
 module.exports = function (api, threadModel, userModel, dashBoardModel, globalModel, usersData, threadsData, dashBoardData, globalData) {
@@ -202,9 +250,7 @@ module.exports = function (api, threadModel, userModel, dashBoardModel, globalMo
 		// `autoseen` on/off toggle (scripts/cmds/autoseen.js).
 		if (!event.isE2EE && event.type !== "typ" && event.type !== "presence" && typeof api.markAsRead === "function") {
 			try {
-				const autoseenPath = path.join(__dirname, "..", "..", "scripts/cmds/cache/autoseen.json");
-				const autoseenOn = !fs.existsSync(autoseenPath) || (fs.readJsonSync(autoseenPath, { throws: false }) || { status: true }).status !== false;
-				if (autoseenOn) {
+				if (getAutoseenOn()) {
 					api.markAsRead(threadID).catch(() => {});
 				}
 			} catch { }
@@ -374,14 +420,9 @@ module.exports = function (api, threadModel, userModel, dashBoardModel, globalMo
 			const time = getTime("DD/MM/YYYY HH:mm:ss");
 			isUserCallCommand = true;
 			try {
-				// analytics command call
-				(async () => {
-					const analytics = await globalData.get("analytics", "data", {});
-					if (!analytics[commandName])
-						analytics[commandName] = 0;
-					analytics[commandName]++;
-					await globalData.set("analytics", analytics, "data");
-				})();
+				// analytics command call — batched in memory, flushed to DB
+				// every 10s instead of a get+set (2 queued DB ops) per command
+				countAnalytics(globalData, commandName);
 
 				createMessageSyntaxError(commandName);
 				const getText2 = createGetText2(langCode, `${process.cwd()}/languages/cmds/${langCode}.js`, prefix, command);
