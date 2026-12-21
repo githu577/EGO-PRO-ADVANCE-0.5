@@ -182,12 +182,12 @@ const CATEGORIES = [
 
 function renderReplyDelayMenu(config) {
 	const h = config.humanizer || {};
-	const delay = Array.isArray(h.delayMs) ? h.delayMs.join("-") : (h.delayMs ?? 3000);
+	const delaySec = h.delaySeconds !== undefined ? h.delaySeconds : Math.round((Array.isArray(h.delayMs) ? h.delayMs[0] : (h.delayMs ?? 0)) / 1000);
 	const scope = h.perCommand !== false ? "Per-Command" : "Per-Thread";
 	const lines = [
 		`1. ${"Typing Indicator"} — ${status(config.enableTypingIndicator)}`,
 		`2. ${"Reply Delay"} — ${status(h.enable)}`,
-		`3. ${"Delay"} — ${delay}ms`,
+		`3. ${"Delay"} — ${delaySec}s`,
 		`4. ${"Cooldown"} — ${h.cooldownMs ?? 5500}ms`,
 		`5. ${"Cooldown Scope"} — ${scope}`
 	];
@@ -258,12 +258,12 @@ module.exports = {
 					else {
 						h.setOptions({
 							enabled: true,
-							reactDelayMs: config.humanizer.delayMs,
+							reactDelayMs: config.humanizer.delaySeconds !== undefined ? config.humanizer.delaySeconds * 1000 : config.humanizer.delayMs,
 							cooldownMs: config.humanizer.cooldownMs,
 							maxPerMinute: config.humanizer.maxPerMinute,
 							// The typing toggle lives at the top level, so it has to be
 							// sent explicitly or setOptions keeps the listener's value.
-							typing: config.enableTypingIndicator !== false,
+							typing: config.humanizer.typing !== undefined ? config.humanizer.typing === true : config.enableTypingIndicator !== false,
 							perCommand: config.humanizer.perCommand !== false
 						});
 						h.enabled = true;
@@ -766,6 +766,7 @@ module.exports = {
 			config.humanizer = config.humanizer || {};
 			if (num === 1) {
 				config.enableTypingIndicator = !config.enableTypingIndicator;
+				config.humanizer.typing = config.enableTypingIndicator;
 				saveConfig();
 				applyLiveHumanizer();
 				return await sendAndListen(renderReplyDelayMenu(config), "typingIndicator");
@@ -776,7 +777,7 @@ module.exports = {
 				applyLiveHumanizer();
 				return await sendAndListen(renderReplyDelayMenu(config), "typingIndicator");
 			}
-			if (num === 3) return await sendAndListen("› Reply with the delay in milliseconds (e.g. 3000 for 3s):", "humanizerDelaySet");
+			if (num === 3) return await sendAndListen("› Reply with the delay in seconds (0 = instant, 1, 2, 3...):", "humanizerDelaySet");
 			if (num === 4) return await sendAndListen("› Reply with the cooldown in milliseconds (min gap before the SAME command can run again):", "humanizerCooldownSet");
 			if (num === 5) {
 				config.humanizer.perCommand = config.humanizer.perCommand === false;
@@ -787,9 +788,11 @@ module.exports = {
 			return await sendAndListen(renderReplyDelayMenu(config), "typingIndicator");
 		}
 		if (state === "humanizerDelaySet") {
-			if (isNaN(num) || num < 0 || num > 60000) return await sendAndListen("𝗫 Invalid delay. Use a value between 0 and 60000 ms.\n› Reply with the delay in milliseconds:", "humanizerDelaySet");
+			if (isNaN(num) || num < 0 || num > 60) return await sendAndListen("𝗫 Invalid delay. Use seconds between 0 and 60 (0 = instant).\n› Reply with the delay in seconds:", "humanizerDelaySet");
 			config.humanizer = config.humanizer || {};
-			config.humanizer.delayMs = num;
+			config.humanizer.delaySeconds = num;
+			config.humanizer.delayMs = num * 1000;
+			if (num > 0) config.humanizer.enable = true;
 			saveConfig();
 			applyLiveHumanizer();
 			return await sendAndListen(renderReplyDelayMenu(config), "typingIndicator");

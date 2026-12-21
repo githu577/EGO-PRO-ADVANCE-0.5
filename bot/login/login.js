@@ -567,7 +567,7 @@ async function startBot(_0x3cad9e) {
     var _0x41cca2 = path.join(process.cwd(), "account.txt");
     var _0x11ae53 = fs.readFileSync(_0x41cca2, 'utf8');
     var _0x372cb5 = JSON.parse(_0x11ae53);
-    log.success("APPSTATE", "Appstate Verified Successfully.");
+    log.info("APPSTATE", "Appstate file parsed — session not verified yet (MQTT listener is the proof).");
   } catch (e) {
     // A fresh clone ships account.txt holding placeholder text, so "not found"
     // would be misleading: the file is right there, it just has no cookies yet.
@@ -607,7 +607,7 @@ async function startBot(_0x3cad9e) {
       }
       global.GoatBot.fcaApi = _0x4d5048;
       global.GoatBot.botID = _0x4d5048.getCurrentUserID();
-      log.info("LOGIN FACEBOOK", getText("login", 'loginSuccess'));
+      log.info("LOGIN FACEBOOK", "FCA login callback OK — session proven only when MQTT listener connects.");
 
       // ✅ sessionGuard — appstate corruption ও silent logout থেকে protect
       try {

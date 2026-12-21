@@ -193,20 +193,38 @@ module.exports = async function (databaseType, threadModel, api, fakeGraphql) {
 						message: `The first argument (threadID) must be a number, not a ${typeof threadID}`
 					});
 				}
-				threadInfo = threadInfo || await Promise.race([
-					api.getThreadInfo(threadID),
-					new Promise((_r, reject) =>
-						setTimeout(() => reject(new CustomError({
-							name: "GET_THREAD_INFO_TIMEOUT",
-							message: `api.getThreadInfo(${threadID}) did not resolve within 20s`
-						})), 20000)
-					)
-				]);
 				if (!threadInfo) {
-					throw new CustomError({
-						name: "GET_THREAD_INFO_EMPTY",
-						message: `api.getThreadInfo(${threadID}) returned no data`
-					});
+					try {
+						threadInfo = await Promise.race([
+							api.getThreadInfo(threadID),
+							new Promise((_r, reject) =>
+								setTimeout(() => reject(new CustomError({
+									name: "GET_THREAD_INFO_TIMEOUT",
+									message: `api.getThreadInfo(${threadID}) did not resolve within 20s`
+								})), 20000)
+							)
+						]);
+					}
+					catch (err) {
+						// HTTP GraphQL can be login_blocked (1357001) from this
+						// server while MQTT receive/send still works. A failed
+						// info fetch must not kill message handling — fall back
+						// to a minimal record so commands can still reply.
+						log.warn("DATABASE", `getThreadInfo(${threadID}) failed (${err.error || err.name || err.message}) — creating fallback thread record`);
+						threadInfo = null;
+					}
+				}
+				if (!threadInfo) {
+					threadInfo = {
+						threadName: null,
+						userInfo: [],
+						adminIDs: [],
+						nicknames: {},
+						emoji: null,
+						imageSrc: null,
+						approvalMode: false,
+						threadType: String(threadID).length >= 17 ? 2 : 1
+					};
 				}
 				const { threadName, userInfo, adminIDs } = threadInfo;
 				const newAdminsIDs = (adminIDs || []).reduce(function (_, b) {
@@ -220,7 +238,7 @@ module.exports = async function (databaseType, threadModel, api, fakeGraphql) {
 						userID,
 						name: user.name,
 						gender: user.gender,
-						nickname: threadInfo.nicknames[userID] || null,
+						nickname: (threadInfo.nicknames || {})[userID] || null,
 						inGroup: true,
 						count: 0,
 						permissionConfigDashboard: false
@@ -283,9 +301,22 @@ module.exports = async function (databaseType, threadModel, api, fakeGraphql) {
 						}));
 					}
 					const threadInfo = await get_(threadID);
-					newThreadInfo = newThreadInfo || await api.getThreadInfo(threadID);
-					const { userInfo, adminIDs, nicknames } = newThreadInfo;
-					let oldMembers = threadInfo.members;
+					if (!newThreadInfo) {
+						try {
+							newThreadInfo = await api.getThreadInfo(threadID);
+						}
+						catch (err) {
+							// login_blocked etc. — keep existing record, non-fatal
+							log.warn("DATABASE", `refreshInfo(${threadID}) failed (${err.error || err.name || err.message}) — keeping existing thread record`);
+							return resolve(_.cloneDeep(threadInfo));
+						}
+					}
+					if (!newThreadInfo || !Array.isArray(newThreadInfo.userInfo))
+						return resolve(_.cloneDeep(threadInfo));
+					const { userInfo } = newThreadInfo;
+					const adminIDs = newThreadInfo.adminIDs || [];
+					const nicknames = newThreadInfo.nicknames || {};
+					let oldMembers = threadInfo.members || [];
 					const newMembers = [];
 					for (const user of userInfo) {
 						const userID = user.id;
@@ -336,9 +367,8 @@ module.exports = async function (databaseType, threadModel, api, fakeGraphql) {
 	}
 
 	function getAll(path, defaultValue, query) {
-		return new Promise(function (resolve, reject) {
-			// sync wrapper (like get): read must not block the write queue
-			taskQueue.push(function () {
+		return new Promise(async function (resolve, reject) {
+			taskQueue.push(async function () {
 				try {
 					let dataReturn = _.cloneDeep(global.db.allThreadData);
 

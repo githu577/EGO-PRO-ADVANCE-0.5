@@ -29,6 +29,10 @@ module.exports = (
   );
 
   return async function (event) {
+    // DEBUG (2026-12-18 no-reply diagnosis): log every event reaching handler
+    try {
+      console.log(`[DEBUG-EVENT] type=${event.type} threadID=${event.threadID} senderID=${event.senderID || event.userID || event.author} isGroup=${event.isGroup} isE2EE=${!!event.isE2EE} body=${JSON.stringify(String(event.body || "").slice(0, 60))}`);
+    } catch {}
     // ✅ Anti-Inbox Protection (E2EE messages are never normal inbox spam)
     if (
       !event.isE2EE &&

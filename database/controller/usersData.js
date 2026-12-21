@@ -239,7 +239,19 @@ module.exports = async function (databaseType, userModel, api, fakeGraphql) {
 						message: `The first argument (userID) must be a number, not ${typeof userID}`
 					});
 				}
-				userInfo = userInfo || (await api.getUserInfo(userID))[userID];
+				if (!userInfo) {
+					try {
+						userInfo = (await api.getUserInfo(userID))[userID];
+					}
+					catch (err) {
+						// HTTP GraphQL login_blocked from this server must not
+						// kill message handling — minimal fallback record.
+						log.warn("DATABASE", `getUserInfo(${userID}) failed (${err.error || err.name || err.message}) — creating fallback user record`);
+						userInfo = null;
+					}
+				}
+				if (!userInfo)
+					userInfo = { name: "Facebook User", gender: null, vanity: null };
 				let userData = {
 					userID,
 					name: userInfo.name,
@@ -288,7 +300,17 @@ module.exports = async function (databaseType, userModel, api, fakeGraphql) {
 						});
 					}
 					const infoUser = await get_(userID);
-					updateInfoUser = updateInfoUser || (await api.getUserInfo(userID))[userID];
+					if (!updateInfoUser) {
+						try {
+							updateInfoUser = (await api.getUserInfo(userID))[userID];
+						}
+						catch (err) {
+							log.warn("DATABASE", `refreshInfo user(${userID}) failed (${err.error || err.name || err.message}) — keeping existing user record`);
+							return resolve(_.cloneDeep(infoUser));
+						}
+					}
+					if (!updateInfoUser)
+						return resolve(_.cloneDeep(infoUser));
 
 					const newData = {
 						name: updateInfoUser.name,

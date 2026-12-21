@@ -24,9 +24,13 @@ function buildHumanizeOptions(config) {
                 enabled: true,
                 // Single value => a fixed delay (fca's randomBetween returns it
                 // unchanged); an array => a random value in [min, max].
-                reactDelayMs: Array.isArray(h.delayMs)
-                        ? h.delayMs.map(v => clampInt(v, 0, 60000, 0))
-                        : clampInt(h.delayMs, 0, 60000, 3000),
+                // delaySeconds (0/1/2/3...) is the user-facing knob and wins
+                // over delayMs when set; delayMs stays for old configs.
+                reactDelayMs: h.delaySeconds !== undefined
+                        ? clampInt(Number(h.delaySeconds) * 1000, 0, 60000, 0)
+                        : Array.isArray(h.delayMs)
+                                ? h.delayMs.map(v => clampInt(v, 0, 60000, 0))
+                                : clampInt(h.delayMs, 0, 60000, 0),
                 cooldownMs: clampInt(h.cooldownMs, 0, 600000, 5500),
                 maxPerMinute: clampInt(h.maxPerMinute, 0, 1000, 20),
                 perThread: h.perThread !== false,
