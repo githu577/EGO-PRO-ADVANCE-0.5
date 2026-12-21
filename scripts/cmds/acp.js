@@ -1,5 +1,14 @@
 const moment = require("moment-timezone");
 
+// fca-v2 httpPost already returns a parsed object; older FCAs returned a
+// JSON string. Accept both so JSON.parse(object) never crashes the command.
+function parseResponse(res) {
+  if (typeof res === "string") {
+    try { return JSON.parse(res); } catch { return {}; }
+  }
+  return res || {};
+}
+
 module.exports = {
   config: {
     name: "accept",
@@ -74,7 +83,7 @@ module.exports = {
     for (let i = 0; i < promiseFriends.length; i++) {
       try {
         const res = await promiseFriends[i];
-        const data = JSON.parse(res);
+        const data = parseResponse(res);
         if (data.errors) {
           finalFailed.push(success[i].name);
         } else {
@@ -111,7 +120,7 @@ module.exports = {
 
     try {
       const response = await api.httpPost("https://www.facebook.com/api/graphql/", form);
-      const listRequest = JSON.parse(response)?.data?.viewer?.friending_possibilities?.edges || [];
+      const listRequest = parseResponse(response)?.data?.viewer?.friending_possibilities?.edges || [];
 
       if (listRequest.length === 0) {
         return api.sendMessage("No pending friend requests found.", event.threadID);
@@ -121,7 +130,7 @@ module.exports = {
       listRequest.forEach((user, i) => {
         msg += `\n${i + 1}. Name: ${user.node.name}`
           + `\nID: ${user.node.id}`
-          + `\nURL: ${user.node.url.replace("www.facebook", "fb")}`
+          + `\nURL: ${(user.node.url || "").replace("www.facebook", "fb")}`
           + `\nTime: ${moment().tz("Asia/Manila").format("DD/MM/YYYY HH:mm:ss")}\n`;
       });
 
@@ -136,7 +145,7 @@ module.exports = {
             author: event.senderID,
             unsendTimeout: setTimeout(() => {
               api.unsendMessage(info.messageID);
-            }, this.config.countDown * 1000)
+            }, 120 * 1000)
           });
         },
         event.messageID
