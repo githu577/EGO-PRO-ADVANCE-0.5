@@ -18,11 +18,24 @@
   "notesTypingIndicator": "true = show 'is typing...' while the humanizer delay runs | false = skip the typing indicator but still wait delayMs. To reply with no delay at all, set humanizer.enable = false.",
   "humanizer": {
     "enable": true,
-    "delayMs": 300,
-    "cooldownMs": 0,
+    "delayMs": 2000,
+    "cooldownMs": 5500,
     "perCommand": true,
-    "maxPerMinute": 0,
-    "notes": "delayMs = how long the bot waits before replying to a command; the typing indicator lasts exactly this long. cooldownMs = min gap before the SAME command can run again in a thread. perCommand = true keys that cooldown per command, so different commands (/pp then /uid) all run back-to-back while the same command repeated is dropped; false reverts to a single per-thread cooldown. maxPerMinute = global accepted-command cap. typing = show the typing indicator during the delay (omit it and enableTypingIndicator is used instead). Set enable = false to reply instantly with no delay and no typing."
+    "maxPerMinute": 20,
+    "notes": "delayMs = how long the bot waits before replying to a command; the typing indicator lasts exactly this long. cooldownMs = min gap before the SAME command can run again in a thread. perCommand = true keys that cooldown per command, so different commands (/pp then /uid) all run back-to-back while the same command repeated is dropped; false reverts to a single per-thread cooldown. maxPerMinute = global accepted-command cap. typing = show the typing indicator during the delay (omit it and enableTypingIndicator is used instead). Set enable = false to reply instantly with no delay and no typing.",
+    "delaySeconds": 2,
+    "typing": true
+  },
+  "messageEffect": {
+    "enable": false,
+    "effect": "random",
+    "effects": [
+      "avatar_love",
+      "avatar_anger",
+      "avatar_laugh",
+      "avatar_cry"
+    ],
+    "notes": "Auto effect OFF (looks bad on all replies). Effect only when command explicitly sets effect, e.g. uptime message.reply({body,effect})."
   },
   "noPrefix": {
     "enable": true,
@@ -37,7 +50,8 @@
     "ignoreCommand": []
   },
   "adminBot": [
-    "61592832917083"
+    "61597372722739",
+    "61597377183027"
   ],
   "reactUnsend": {
     "enable": true,
@@ -171,7 +185,7 @@
     "updatePresence": true,
     "listenTyping": true,
     "logLevel": "error",
-    "selfListen": false,
+    "selfListen": true,
     "selfListenEvent": true,
     "autoMarkDelivery": false,
     "autoReconnect": true,
