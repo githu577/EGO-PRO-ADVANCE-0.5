@@ -372,3 +372,16 @@ it entirely, etc.).
   <br/>
   <sub><b>Original Work © NTKhang (ntkhang03) &nbsp;|&nbsp; Fork by EryXenX (Mohammad Akash)</b></sub>
 </div>
+---
+
+## ◈ Message Effects (new)
+
+Bubble + avatar effects via `@eryxenxdev/fca-v2` 1.3.0:
+
+- `/effect list` — all effects: love, gift_wrap, celebration, fire, halloween, nom_nom_dash, new_years, valentines_day, anti_valentines, avatar_love, avatar_anger, avatar_laugh, avatar_cry
+- `/effect fire hello` — send with effect
+- `/up2` / `/upt2` — uptime status with avatar effect + anime character
+- In commands: `message.reply({ body: "hi", effect: "avatar_angry" })`
+- Auto effect on all replies is OFF by default (`messageEffect.enable: false`); effects are per-command.
+- Reply delay + typing: `config.json` → `humanizer.delaySeconds` (0/1/2/3), `humanizer.typing` true/false. Typing duration equals delay.
+
