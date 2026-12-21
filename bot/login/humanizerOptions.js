@@ -17,9 +17,10 @@ function buildHumanizeOptions(config) {
                 ? h.typing !== false
                 : (config && config.enableTypingIndicator) !== false;
         const enabled = h.enable !== false;
+        const messageEffect = (config && config.messageEffect) || null;
         // fca drops the middleware entirely when disabled, which is what
         // enable=false should mean: reply instantly, no delay, no typing.
-        if (!enabled) return { enabled: false };
+        if (!enabled) return { enabled: false, messageEffect };
         return {
                 enabled: true,
                 // Single value => a fixed delay (fca's randomBetween returns it
@@ -40,6 +41,7 @@ function buildHumanizeOptions(config) {
                 // These control how the reply reads, not when it is allowed to
                 // run, so a host that never mentions them keeps the defaults.
                 typing,
+                messageEffect,
                 commandOnly: h.commandOnly !== false
         };
 }
