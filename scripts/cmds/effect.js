@@ -1,56 +1,72 @@
+const FX = [
+	{ id: "love", icon: "❤️" },
+	{ id: "fire", icon: "🔥" },
+	{ id: "celebration", icon: "🎉" },
+	{ id: "gift_wrap", icon: "🎁" },
+	{ id: "avatar_love", icon: "🥰", solo: true },
+	{ id: "avatar_laugh", icon: "😂", solo: true },
+	{ id: "avatar_angry", icon: "😡", solo: true },
+	{ id: "avatar_cry", icon: "😭", solo: true }
+];
+
+function findFx(key) {
+	if (key === "r" || key === "random")
+		return FX[Math.floor(Math.random() * FX.length)];
+	return FX[Number(key) - 1] || FX.find(fx => fx.id === key);
+}
+
+function menu(cmd) {
+	const rows = FX.map((fx, i) => `  ${fx.icon}  ${i + 1} ➜ ${fx.id}`);
+	return [
+		"⟪ ⚡ FX STUDIO ⚡ ⟫",
+		"",
+		...rows,
+		"",
+		"◆━━━━━━━━━━━━◆",
+		`▸ ${cmd} 2 hello`,
+		`▸ ${cmd} r hello  (random)`,
+		`▸ Reply + ${cmd} fire`
+	].join("\n");
+}
+
 module.exports = {
 	config: {
 		name: "effect",
+		aliases: ["fx"],
 		version: "1.0",
-		author: "Neoaz 🐊",
+		author: "EryXenX",
 		countDown: 5,
 		role: 0,
 		description: {
-			en: "Send a message with a Messenger effect"
+			en: "send text with a Messenger effect"
 		},
 		category: "fun",
 		guide: {
-			en: "   {pn} <effect> <message>"
-				+ "\n   {pn} list: show all available effects"
-				+ "\n   Example: {pn} fire hello"
+			en: "{pn} <number | name | r> <text>"
 		}
 	},
 
-	langs: {
-		en: {
-			list: "Available effects:\n%1",
-			missingText: "Please enter the message to send with the effect",
-			unknownEffect: "Unknown effect \"%1\", use {pn} list to view available effects",
-			error: "An error occurred: %1"
-		}
-	},
+	onStart: async function ({ api, event, args, commandName }) {
+		const { threadID, messageID, messageReply } = event;
+		const cmd = global.utils.getPrefix(threadID) + commandName;
+		const say = text => api.sendMessage(text, threadID, messageID);
 
-	onStart: async function ({ api, args, event, message, getLang }) {
-		const effectNames = [
-			"love", "gift_wrap", "celebration", "fire", "halloween",
-			"nom_nom_dash", "new_years", "valentines_day", "anti_valentines",
-			"avatar_love", "avatar_anger", "avatar_laugh", "avatar_cry"
-		];
-		if (!args[0] || args[0] == "list")
-			return message.reply(getLang("list", effectNames.join(", ")));
+		if (!args.length)
+			return say(menu(cmd));
 
-		const effect = args[0].toLowerCase();
-		if (!effectNames.includes(effect))
-			return message.reply(getLang("unknownEffect", effect));
+		const fx = findFx(args[0].toLowerCase());
+		if (!fx)
+			return say(`⟪ 🚫 ⟫ "${args[0]}" nei. List dekhte: ${cmd}`);
 
-		const isAvatar = effect.startsWith("avatar_");
-		const body = args.slice(1).join(" ");
-		if (!body && !isAvatar)
-			return message.reply(getLang("missingText"));
+		const text = args.slice(1).join(" ") || (messageReply && messageReply.body) || "";
+		if (!text && !fx.solo)
+			return say(`⟪ ✏️ ⟫ Text dao: ${cmd} ${fx.id} hello`);
 
-		api.setMessageReaction("⏳", event.messageID, () => { }, true);
 		try {
-			await message.reply({ body: body || " ", effect });
-			api.setMessageReaction("✅", event.messageID, () => { }, true);
-		}
-		catch (err) {
-			api.setMessageReaction("❌", event.messageID, () => { }, true);
-			return message.reply(getLang("error", err.message || JSON.stringify(err)));
+			await api.sendMessage({ body: text || " ", effect: fx.id }, threadID);
+		} catch (err) {
+			console.error(err);
+			return say("⟪ 💥 ⟫ Effect ta pathano gelo na.");
 		}
 	}
 };

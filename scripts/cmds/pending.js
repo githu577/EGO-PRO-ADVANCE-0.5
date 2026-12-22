@@ -1,9 +1,37 @@
 "use strict";
 
+const effects = ["avatar_angry", "avatar_laugh", "avatar_cry", "fire", "avatar_love"];
+
+async function sendWithEffect(api, body, threadID, messageID) {
+  const post = form => new Promise((resolve, reject) => {
+    api.sendMessage(form, threadID, (err, info) => err ? reject(err) : resolve(info), messageID);
+  });
+
+  const effect = effects[Math.floor(Math.random() * effects.length)];
+  try {
+    return await post({ body, effect });
+  } catch (err) {
+    return post({ body });
+  }
+}
+
+function boldNumber(n) {
+  return String(n).padStart(2, "0").replace(/\d/g, d => String.fromCodePoint(0x1D7EC + Number(d)));
+}
+
+function resultCard(title, line, names) {
+  return [
+    `╭─❍ ${title} ❍─╮`,
+    `│ ${line}`,
+    ...names.map(name => `│ ➜ ${name}`),
+    "╰──────────────╯"
+  ].join("\n");
+}
+
 module.exports = {
   config: {
     name: "pending",
-    version: "1.0.9",
+    version: "1.2.0",
     author: "EryXenX",
     aliases: [],
     role: 2,
@@ -72,7 +100,7 @@ module.exports = {
         g => g.isGroup && g.isSubscribed
       );
     } catch {
-      return api.sendMessage(
+      return sendWithEffect(api,
         this._getText("cantGetPendingList"),
         threadID,
         messageID
@@ -80,34 +108,41 @@ module.exports = {
     }
 
     if (!pendingList.length)
-      return api.sendMessage(
+      return sendWithEffect(api,
         this._getText("returnListClean"),
         threadID,
         messageID
       );
 
-    const prefix = global.GoatBot?.config?.prefix || "!";
-
-    let msg = "";
-    pendingList.forEach((g, i) => {
-      msg += `${i + 1}️⃣ ${g.name}\n🆔 ${g.threadID}\n\n`;
+    const blocks = pendingList.map((g, i) => {
+      const members = g.participantIDs?.length || g.participants?.length;
+      return [
+        `╭─◈ ${boldNumber(i + 1)}`,
+        `│ 🌸 ${g.name || "Unnamed Group"}`,
+        members ? `│ 👥 ${members} Mᴇᴍʙᴇʀs` : null,
+        `│ 🆔 ${g.threadID}`,
+        "╰───────────◈"
+      ].filter(Boolean).join("\n");
     });
 
-    const finalMsg =
-`📋 Pending Groups (${pendingList.length})
-━━━━━━━━━━━━━━━━━━━
+    const finalMsg = [
+      "╭─❍ 📋 Pᴇɴᴅɪɴɢ Gʀᴏᴜᴘs ❍─╮",
+      `      ✦ Tᴏᴛᴀʟ : ${String(pendingList.length).padStart(2, "0")} ✦`,
+      "╰──────────────╯",
+      "",
+      blocks.join("\n\n"),
+      "",
+      "━━━━ ✦ Rᴇᴘʟʏ ✦ ━━━━",
+      "✅ Aᴘᴘʀᴏᴠᴇ ➜ 1 2",
+      "❌ Cᴀɴᴄᴇʟ ➜ c 1 2"
+    ].join("\n");
 
-${msg}━━━━━━━━━━━━━━━━━━━
-✅ Approve » ${prefix}pending 1 2
-❌ Cancel  » ${prefix}pending c 1 2`;
-
-    return api.sendMessage(finalMsg, threadID, (err, info) => {
-      global.GoatBot.onReply.set(info.messageID, {
-        commandName: this.config.name,
-        author: senderID,
-        pending: pendingList
-      });
-    }, messageID);
+    const info = await sendWithEffect(api, finalMsg, threadID, messageID);
+    global.GoatBot.onReply.set(info.messageID, {
+      commandName: this.config.name,
+      author: senderID,
+      pending: pendingList
+    });
   },
 
   onReply: async function ({ event, Reply, api }) {
@@ -118,24 +153,24 @@ ${msg}━━━━━━━━━━━━━━━━━━━
     const input = event.body.trim().toLowerCase().split(/\s+/);
     const botID = api.getCurrentUserID();
     const prefix = global.GoatBot?.config?.prefix || "!";
-    let count = 0;
+    const names = [];
 
     if (input[0] === "c" || input[0] === "cancel") {
       for (let i = 1; i < input.length; i++) {
         const idx = parseInt(input[i]);
 
         if (isNaN(idx) || idx <= 0 || idx > pending.length)
-          return api.sendMessage(
+          return sendWithEffect(api,
             this._getText("invaildNumber", input[i]),
             event.threadID
           );
 
         await api.removeUserFromGroup(botID, pending[idx - 1].threadID);
-        count++;
+        names.push(pending[idx - 1].name || "Unnamed Group");
       }
 
-      return api.sendMessage(
-        this._getText("cancelSuccess", count),
+      return sendWithEffect(api,
+        resultCard("🗑️ Cᴀɴᴄᴇʟʟᴇᴅ", `❌ ${names.length} Gʀᴏᴜᴘ Rᴇᴍᴏᴠᴇᴅ`, names),
         event.threadID
       );
     }
@@ -144,23 +179,23 @@ ${msg}━━━━━━━━━━━━━━━━━━━
       const idx = parseInt(v);
 
       if (isNaN(idx) || idx <= 0 || idx > pending.length)
-        return api.sendMessage(
+        return sendWithEffect(api,
           this._getText("invaildNumber", v),
           event.threadID
         );
 
       const tID = pending[idx - 1].threadID;
 
-      await api.sendMessage(
-`🎉 GROUP APPROVED 
-
-👋 Hello everyone!
-🤖 I am now active in this group.
-
-⚙️ Prefix: ${prefix}
-📜 Type ${prefix}help to see all commands
-
-🚀 Bot is ready to assist you!`,
+      await sendWithEffect(api,
+        [
+          "╭─❍ 🎀 Wᴇʟᴄᴏᴍᴇ 🎀 ❍─╮",
+          "│ 👋 Hᴇʟʟᴏ Eᴠᴇʀʏᴏɴᴇ!",
+          "│ 🤖 I'ᴍ Nᴏᴡ Aᴄᴛɪᴠᴇ Hᴇʀᴇ",
+          "│",
+          `│ ⚙️ Pʀᴇғɪx : ${prefix}`,
+          `│ 📜 Cᴏᴍᴍᴀɴᴅs : ${prefix}help`,
+          "╰──── 🚀 Eɴᴊᴏʏ ────╯"
+        ].join("\n"),
         tID
       );
 
@@ -168,11 +203,11 @@ ${msg}━━━━━━━━━━━━━━━━━━━
       if (nickNameBot)
         await api.changeNickname(nickNameBot, tID, botID);
 
-      count++;
+      names.push(pending[idx - 1].name || "Unnamed Group");
     }
 
-    return api.sendMessage(
-      this._getText("approveSuccess", count),
+    return sendWithEffect(api,
+      resultCard("✨ Aᴘᴘʀᴏᴠᴇᴅ ✨", `🎉 ${names.length} Gʀᴏᴜᴘ Aᴅᴅᴇᴅ`, names),
       event.threadID
     );
   }
