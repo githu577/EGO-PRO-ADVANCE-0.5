@@ -1,10 +1,21 @@
 const fs = require("fs-extra");
 const { utils } = global;
 
+const effects = ["avatar_angry", "avatar_laugh", "avatar_cry", "fire", "avatar_love"];
+
+async function replyWithEffect(message, body) {
+	const effect = effects[Math.floor(Math.random() * effects.length)];
+	try {
+		return await message.reply({ body, effect });
+	} catch (err) {
+		return message.reply(body);
+	}
+}
+
 module.exports = {
 	config: {
 		name: "prefix",
-		version: "1.4",
+		version: "1.5",
 		author: "NTKhang",
 		countDown: 5,
 		role: 0,
@@ -91,7 +102,7 @@ module.exports = {
 
 		if (args[0] == 'reset') {
 			await threadsData.set(event.threadID, null, "data.prefix");
-			return message.reply(getLang("reset", global.GoatBot.config.prefix));
+			return replyWithEffect(message, getLang("reset", global.GoatBot.config.prefix));
 		}
 
 		const newPrefix = args[0];
@@ -103,16 +114,15 @@ module.exports = {
 
 		if (args[1] === "-g")
 			if (role < 2)
-				return message.reply(getLang("onlyAdmin"));
+				return replyWithEffect(message, getLang("onlyAdmin"));
 			else
 				formSet.setGlobal = true;
 		else
 			formSet.setGlobal = false;
 
-		return message.reply(args[1] === "-g" ? getLang("confirmGlobal") : getLang("confirmThisThread"), (err, info) => {
-			formSet.messageID = info.messageID;
-			global.GoatBot.onReaction.set(info.messageID, formSet);
-		});
+		const info = await replyWithEffect(message, args[1] === "-g" ? getLang("confirmGlobal") : getLang("confirmThisThread"));
+		formSet.messageID = info.messageID;
+		global.GoatBot.onReaction.set(info.messageID, formSet);
 	},
 
 	onReaction: async function ({ message, threadsData, event, Reaction, getLang }) {
@@ -122,18 +132,18 @@ module.exports = {
 		if (setGlobal) {
 			global.GoatBot.config.prefix = newPrefix;
 			fs.writeFileSync(global.client.dirConfig, JSON.stringify(global.GoatBot.config, null, 2));
-			return message.reply(getLang("successGlobal", newPrefix));
+			return replyWithEffect(message, getLang("successGlobal", newPrefix));
 		}
 		else {
 			await threadsData.set(event.threadID, newPrefix, "data.prefix");
-			return message.reply(getLang("successThisThread", newPrefix));
+			return replyWithEffect(message, getLang("successThisThread", newPrefix));
 		}
 	},
 
 	onChat: async function ({ event, message, getLang }) {
 		if (event.body && event.body.toLowerCase() === "prefix")
 			return () => {
-				return message.reply(getLang("myPrefix", global.GoatBot.config.prefix, utils.getPrefix(event.threadID)));
+				return replyWithEffect(message, getLang("myPrefix", global.GoatBot.config.prefix, utils.getPrefix(event.threadID)));
 			};
 	}
 };
