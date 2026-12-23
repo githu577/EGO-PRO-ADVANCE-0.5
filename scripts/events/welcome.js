@@ -1,553 +1,605 @@
-const { drive } = global.utils;
-const { nickNameBot } = global.GoatBot.config;
-const { createCanvas, loadImage } = require("canvas");
-const fs = require("fs-extra");
+// scripts/events/welcome.js  —  v5.1  Premium full-size welcome card (GoatBot)
+// Background / text / picture = fixed image. ONLY the glowing circles rotate (GIF).
+// Author: Zihad (updated with safe bot nickname sync)
+// Optional: put your own .jpg/.png/.webp images in  scripts/events/welcome_bg/  — they get mixed into the random backgrounds.
+
+// fix: "process.stderr.clearLine is not a function" on hosts without a terminal
+["clearLine", "cursorTo", "moveCursor", "clearScreenDown"].forEach(k => {
+  if (typeof process.stderr[k] !== "function") process.stderr[k] = () => true;
+  if (typeof process.stdout[k] !== "function") process.stdout[k] = () => true;
+});
+
 const path = require("path");
-const axios = require("axios");
+let createCanvas, loadImage, axios, fs;
+try { ({ createCanvas, loadImage } = require("canvas")); } catch (e) { console.log("[welcome] canvas missing:", e.message); }
+try { axios = require("axios"); } catch (e) { console.log("[welcome] axios missing:", e.message); }
+try { fs = require("fs-extra"); } catch (e) {
+  const nfs = require("fs");
+  fs = Object.assign({}, nfs, {
+    ensureDir: async d => nfs.mkdirSync(d, { recursive: true }),
+    writeFile: (p, b) => nfs.promises.writeFile(p, b),
+    remove: p => nfs.promises.unlink(p)
+  });
+}
+console.log("[welcome] v5.1 file loaded OK");
+
+const W = 1000, H = 560, TAU = Math.PI * 2, FRAMES = 12, DELAY = 40, OW = 800, OH = 448;
+const CX = 250, CY = 280, AR = 120; // avatar centre + radius
+const NICKNAME_COOLDOWN_MS = 120000; // 2 minutes per thread to avoid rate-limit / action blocks
+
+function getEncoder() {
+  try { const E = require("gif-encoder-2"); return { type: 2, E }; } catch (e) { }
+  try { const E = require("gifencoder"); return { type: 1, E }; } catch (e) { }
+  return null;
+}
+
+function rng(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+function fit(ctx, text, maxW, size, weight = "bold") { let s = size; do { ctx.font = `${weight} ${s}px sans-serif`; s -= 2; } while (ctx.measureText(text).width > maxW && s > 16); }
+
+/* ---------- Japan street scenes (drawn with code, a different one every time) ---------- */
+const rgba = (hex, a) => { const [r, g, b] = hexRgb(hex); return `rgba(${r},${g},${b},${a})`; };
+function blob(ctx, x, y, r, col, a) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, rgba(col, a)); g.addColorStop(0.6, rgba(col, a * 0.7)); g.addColorStop(1, rgba(col, 0));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+}
+
+const SCENES = [
+  { // 1  sakura street, blue sky
+    sky: ["#2f78d8", "#8fc4fb", "#e6f3ff"], cloud: "soft", cloudCol: "#ffffff", far: "#d3e0f0", near: "#f3f6fb", win: "#9dbfe3",
+    signs: ["#e8505b", "#f4b400", "#2f9e8f", "#3b6fd4"], bl: ["#ffffff", "#ffe4ee", "#ffc3d9"], trunk: "#463638",
+    ground: "#dde2ea", road: "#8c96a6", line: "#ffffff", fence: "#3cc0ae", sign: true, over: true, petals: "#ffd8e6", a: "#ffb3cf", b: "#8fc4ff"
+  },
+  { // 2  summer, giant clouds, power lines
+    sky: ["#1b73e6", "#5fb4ff", "#bfe6ff"], cloud: "big", cloudCol: "#ffffff", cloudShade: "#9fbde0", far: "#c4d5e8", near: "#eef2f7", win: "#8fb3d9",
+    signs: ["#ef6a4c", "#f2c230", "#3aa6b9", "#5a7fd6"], bl: ["#2f7d3c", "#4fa84e", "#86c850"], trunk: "#3b2f2a", hedge: true,
+    ground: "#cfd5dc", road: "#7b8592", line: "#ffffff", line2: "#f5c518", fence: "#35b5b0", over: false, petals: null, a: "#7dd3fc", b: "#fde68a"
+  },
+  { // 3  pastel anime city
+    sky: ["#aab3e0", "#d4d8f3", "#f0f1fb"], cloud: "soft", cloudCol: "#f6f4ff", far: "#a9afd3", tall: true, near: "#dfe1f2", win: "#9aa3cf",
+    signs: ["#d9a79a", "#c98f86", "#8e9ad0", "#e8c8b8"], bl: ["#ffffff", "#f1e9ff", "#e0d4ff"], trunk: "#6b5e78",
+    ground: "#c9c8e2", road: "#b3b2d6", line: "#e8e6f7", fence: null, over: true, petals: "#f3eaff", a: "#c4b5fd", b: "#fbcfe8", haze: 0.35
+  },
+  { // 4  sunset
+    sky: ["#2d2468", "#d9507c", "#ffb870"], sun: [0.62, 0.58, "#ffe2a6"], cloud: "soft", cloudCol: "#ffc7a8", far: "#6a4a7c", near: "#3a2b50", win: "#6a5a90",
+    lit: true, litCol: "#ffd27a", signs: ["#ff6b81", "#ffb347", "#6ec6ff"], bl: ["#ffe0ea", "#ffb3cb", "#ff8fb3"], trunk: "#2c1f33",
+    ground: "#5a4670", road: "#43355a", line: "#ffd7a8", fence: "#d98ba0", over: true, petals: "#ffc2d6", a: "#ffb470", b: "#ff7aa8", pole: "#1f1630", wire: "#1f1630"
+  },
+  { // 5  twilight night, lamps and neon
+    sky: ["#070b2b", "#2a2c76", "#6b4aa0"], stars: true, sun: [0.2, 0.2, "#cfd8ff"], cloud: "none", far: "#171c4d", near: "#0f1336", win: "#2a3070",
+    lit: true, litCol: "#ffe08a", neon: true, lamps: true, signs: ["#ff4fa3", "#3ee0ff", "#ffd24a", "#9b6bff"], bl: ["#efe4ff", "#cdb8ff", "#a9b5ff"], trunk: "#1a1630",
+    ground: "#1b1f4a", road: "#141838", line: "#c9cfff", fence: "#6a78ff", over: true, petals: "#e5dcff", a: "#a5b4fc", b: "#f0abfc", pole: "#0b0e26", wire: "#0b0e26"
+  },
+  { // 6  misty morning
+    sky: ["#8fb8dc", "#cfe2f0", "#f6fafc"], cloud: "soft", cloudCol: "#ffffff", far: "#c2d2e0", near: "#e5ecf2", win: "#a8bfd4",
+    signs: ["#e5707a", "#f2c46b", "#6cc3b3", "#7a9be0"], bl: ["#ffffff", "#f6eff8", "#ecdff2"], trunk: "#5a4b50",
+    ground: "#d4dbe3", road: "#a7b2be", line: "#ffffff", fence: "#7fcfc4", sign: true, over: true, petals: "#ffffff", a: "#bfdbfe", b: "#fbcfe8", haze: 0.4
+  },
+  { // 7  golden afternoon
+    sky: ["#5aa0e8", "#f7c98a", "#ffe9c4"], sun: [0.7, 0.55, "#fff1c4"], cloud: "soft", cloudCol: "#fff3dd", far: "#e0c9b0", near: "#f6e8d6", win: "#c9a98a",
+    signs: ["#e2574c", "#f0a830", "#3f9e8f", "#4b78c8"], bl: ["#fff0f4", "#ffd2e0", "#ffb0c8"], trunk: "#4a3532",
+    ground: "#e6d8c6", road: "#9a8f88", line: "#ffffff", fence: "#4cb8a5", sign: true, over: true, petals: "#ffd9e4", a: "#ffc8a0", b: "#ff9fb8"
+  }
+];
+
+function clouds(ctx, R, S) {
+  if (S.cloud === "none") return;
+  const big = S.cloud === "big", n = big ? 3 : 4;
+  for (let c = 0; c < n; c++) {
+    const cx = R() * W, cy = H * (big ? 0.14 + R() * 0.3 : 0.08 + R() * 0.3), sc = big ? 1 + R() * 0.8 : 0.6 + R() * 0.6, pts = [];
+    for (let i = 0; i < (big ? 24 : 12); i++) pts.push([cx + (R() - 0.5) * 300 * sc, cy + (R() - 0.5) * (big ? 100 : 40) * sc, (big ? 34 + R() * 70 : 30 + R() * 50) * sc]);
+    if (big) pts.forEach(([x, y, r]) => blob(ctx, x + 8, y + 16, r, S.cloudShade, 0.5));
+    pts.forEach(([x, y, r]) => blob(ctx, x, y, r, S.cloudCol, big ? 0.95 : 0.55));
+  }
+}
+
+function skyline(ctx, R, S, base, hMin, hMax) {
+  let x = -30;
+  while (x < W) {
+    const w = 34 + R() * 66; let h = hMin + R() * (hMax - hMin);
+    if (S.tall && R() > 0.72) h *= 1.9;
+    ctx.fillStyle = rgba(S.far, 0.85); ctx.fillRect(x, base - h, w, h + 4);
+    for (let wy = base - h + 8; wy < base - 6; wy += 12) for (let wx = x + 5; wx < x + w - 6; wx += 10) if (R() > 0.4) {
+      ctx.fillStyle = S.lit && R() > 0.45 ? rgba(S.litCol, 0.8) : rgba(S.win, 0.4); ctx.fillRect(wx, wy, 5, 6);
+    }
+    x += w + R() * 6;
+  }
+}
+
+function blocks(ctx, R, S, base, vx) {
+  let x = -20;
+  while (x < W) {
+    const w = 70 + R() * 90, dx = Math.abs(x + w / 2 - vx);
+    if (dx < 70) { x += w + 4; continue; }
+    const h = (110 + R() * 150) * (0.5 + 0.5 * Math.min(1, dx / (W / 2)));
+    ctx.fillStyle = S.near; ctx.fillRect(x, base - h, w, h);
+    ctx.fillStyle = "rgba(0,0,0,0.07)"; ctx.fillRect(x + w - 6, base - h, 6, h);
+    for (let y = base - h + 16; y < base - 44; y += 26) {
+      ctx.fillStyle = "rgba(0,0,0,0.12)"; ctx.fillRect(x, y + 15, w, 3);
+      for (let wx = x + 8; wx < x + w - 16; wx += 22) {
+        ctx.fillStyle = S.lit ? (R() > 0.4 ? rgba(S.litCol, 0.9) : rgba(S.win, 0.6)) : rgba(S.win, 0.7); ctx.fillRect(wx, y, 14, 12);
+      }
+    }
+    const sc = S.signs[Math.floor(R() * S.signs.length)];
+    ctx.fillStyle = "rgba(0,0,0,0.22)"; ctx.fillRect(x, base - 36, w, 36);
+    ctx.fillStyle = sc; ctx.fillRect(x + 4, base - 34, w - 8, 14);
+    ctx.fillStyle = "rgba(255,255,255,0.35)"; ctx.fillRect(x + 4, base - 34, w - 8, 3);
+    if (S.neon) blob(ctx, x + w / 2, base - 27, 60, sc, 0.45);
+    x += w + 4 + R() * 8;
+  }
+}
+
+function road(ctx, S, hy, vx) {
+  const kL = 1.5, kR = 1.7, L = y => vx - (y - hy) * kL, Rr = y => vx + (y - hy) * kR;
+  const poly = () => { ctx.beginPath(); ctx.moveTo(L(hy) - 2, hy); ctx.lineTo(Rr(hy) + 2, hy); ctx.lineTo(Rr(H), H); ctx.lineTo(L(H), H); ctx.closePath(); };
+  ctx.fillStyle = S.ground; ctx.fillRect(0, hy, W, H - hy);
+  ctx.fillStyle = S.road; poly(); ctx.fill();
+  const g = ctx.createLinearGradient(0, hy, 0, H); g.addColorStop(0, "rgba(255,255,255,0.18)"); g.addColorStop(1, "rgba(0,0,0,0.12)");
+  ctx.fillStyle = g; poly(); ctx.fill();
+  // centre dashes
+  ctx.fillStyle = rgba(S.line2 || S.line, 0.85);
+  for (let j = 0; j < 8; j++) {
+    const y0 = hy + (H - hy) * Math.pow(j / 8, 1.7) * 0.78 + 4, y1 = hy + (H - hy) * Math.pow((j + 0.55) / 8, 1.7) * 0.78 + 4;
+    if (y1 > H * 0.8) break;
+    const h0 = 0.8 + (y0 - hy) * 0.012, h1 = 0.8 + (y1 - hy) * 0.012, c0 = (L(y0) + Rr(y0)) / 2, c1 = (L(y1) + Rr(y1)) / 2;
+    ctx.beginPath(); ctx.moveTo(c0 - h0, y0); ctx.lineTo(c0 + h0, y0); ctx.lineTo(c1 + h1, y1); ctx.lineTo(c1 - h1, y1); ctx.closePath(); ctx.fill();
+  }
+  // zebra crossing
+  const y1 = H * 0.82, y2 = H * 0.9; ctx.fillStyle = rgba(S.line, 0.92);
+  for (let i = 0; i < 9; i++) {
+    const u0 = 0.04 + i * 0.105, u1 = u0 + 0.06;
+    ctx.beginPath();
+    ctx.moveTo(L(y1) + (Rr(y1) - L(y1)) * u0, y1); ctx.lineTo(L(y1) + (Rr(y1) - L(y1)) * u1, y1);
+    ctx.lineTo(L(y2) + (Rr(y2) - L(y2)) * u1, y2); ctx.lineTo(L(y2) + (Rr(y2) - L(y2)) * u0, y2);
+    ctx.closePath(); ctx.fill();
+  }
+  return { L, Rr };
+}
+
+function fence(ctx, S, rd, hy) {
+  if (!S.fence) return;
+  ctx.strokeStyle = S.fence; ctx.fillStyle = S.fence; ctx.lineCap = "round";
+  let px = null;
+  for (let i = 1; i <= 14; i++) {
+    const s = i / 14, y = hy + (H - hy) * s * s, x = rd.L(y) - 4 - s * 18, h = 6 + s * 46;
+    ctx.fillRect(x - 1.5 - s * 2, y - h, 3 + s * 4, h);
+    if (px) { ctx.lineWidth = 1.5 + s * 4; ctx.beginPath(); ctx.moveTo(px[0], px[1]); ctx.lineTo(x, y - h); ctx.stroke(); }
+    px = [x, y - h];
+  }
+}
+
+function poles(ctx, R, S, hy) {
+  const pc = S.pole || "#4a505e", xs = [-90, W * (0.09 + R() * 0.08), W * (0.88 + R() * 0.06), W + 90];
+  const arms = [[36, [-42, -21, 0, 21, 42]], [66, [-34, 0, 34]]];
+  ctx.lineCap = "round"; ctx.lineWidth = 1.3; ctx.strokeStyle = rgba(S.wire || "#2a2f3c", 0.8);
+  for (let i = 0; i < xs.length - 1; i++) arms.forEach(([ay, offs]) => offs.forEach(o => {
+    const sag = 20 + R() * 14; ctx.beginPath(); ctx.moveTo(xs[i] + o, ay);
+    ctx.quadraticCurveTo((xs[i] + xs[i + 1]) / 2 + o, ay + sag * 2, xs[i + 1] + o, ay); ctx.stroke();
+  }));
+  xs.forEach((x, i) => {
+    if (x < 0 || x > W) return;
+    const w = 8 + (i % 2) * 2; ctx.fillStyle = rgba(pc, 0.95);
+    ctx.fillRect(x - w / 2, -10, w, hy + 50); ctx.fillRect(x - 48, 32, 96, 5); ctx.fillRect(x - 40, 62, 80, 5);
+    [-42, -21, 0, 21, 42].forEach(o => ctx.fillRect(x + o - 3, 28, 6, 6));
+  });
+}
+
+function lampSign(ctx, hy) {
+  const x = W * 0.3, top = H * 0.2;
+  ctx.fillStyle = "#e7ecf2"; ctx.fillRect(x - 4, top, 8, hy + 60 - top);
+  ctx.strokeStyle = "#e7ecf2"; ctx.lineWidth = 6; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(x, top + 18); ctx.quadraticCurveTo(x, top - 6, x + 70, top - 4); ctx.stroke();
+  const sx = x + 96, sy = top - 4;
+  ctx.fillStyle = "#2a4fd0"; ctx.beginPath(); ctx.moveTo(sx, sy - 4); ctx.lineTo(sx + 38, sy + 62); ctx.lineTo(sx - 38, sy + 62); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.stroke(); ctx.lineJoin = "miter";
+  ctx.fillStyle = "#ffffff";
+  [[-9, 0.9], [11, 0.7]].forEach(([dx, s]) => { ctx.beginPath(); ctx.arc(sx + dx, sy + 30, 4 * s, 0, TAU); ctx.fill(); ctx.fillRect(sx + dx - 3 * s, sy + 35, 6 * s, 13 * s); });
+}
+
+function lamps(ctx, rd, hy) {
+  [0.25, 0.55, 0.9].forEach(s => {
+    const y = hy + (H - hy) * s * s * 0.9, x = rd.L(y) - 26 - s * 40, h = 40 + s * 150;
+    ctx.fillStyle = rgba("#0b0e26", 0.95); ctx.fillRect(x - 2 - s * 3, y - h, 4 + s * 6, h);
+    blob(ctx, x, y - h, 70 + s * 90, "#ffe7a3", 0.65); blob(ctx, x, y - h, 10 + s * 12, "#ffffff", 0.95);
+  });
+}
+
+function blossomAt(ctx, R, S, x, y, r) {
+  blob(ctx, x, y, r, S.bl[Math.floor(R() * S.bl.length)], 0.9);
+  if (R() > 0.5) blob(ctx, x + (R() - 0.5) * r, y + (R() - 0.5) * r, r * 0.6, S.bl[0], 0.9);
+}
+function tree(ctx, R, S, x, y, ang, len, w, d, up) {
+  const nx = x + Math.cos(ang) * len, ny = y + Math.sin(ang) * len;
+  ctx.strokeStyle = S.trunk; ctx.lineWidth = Math.max(w, 0.8); ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(nx, ny); ctx.stroke();
+  if (d <= 3) { const n = 2 + Math.floor(R() * 2); for (let i = 0; i < n; i++) blossomAt(ctx, R, S, nx + (R() - 0.5) * 24, ny + (R() - 0.5) * 24, 20 + R() * 28); }
+  if (d <= 0) return;
+  const kids = R() > 0.7 ? 3 : 2;
+  for (let i = 0; i < kids; i++) {
+    let a = ang + (R() - 0.5) * 1.3;
+    if (up) a += (-Math.PI / 2 - a) * 0.1;
+    tree(ctx, R, S, nx, ny, a, len * (0.68 + R() * 0.1), w * 0.68, d - 1, up);
+  }
+}
+
+function drawScene(ctx, R, S) {
+  const hy = H * 0.64, vx = W * (0.36 + R() * 0.2);
+  const g = ctx.createLinearGradient(0, 0, 0, H * 0.75);
+  g.addColorStop(0, S.sky[0]); g.addColorStop(0.55, S.sky[1]); g.addColorStop(1, S.sky[2]);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  if (S.stars) for (let i = 0; i < 140; i++) { ctx.fillStyle = `rgba(255,255,255,${0.25 + R() * 0.7})`; ctx.beginPath(); ctx.arc(R() * W, R() * H * 0.5, R() * 1.4 + 0.3, 0, TAU); ctx.fill(); }
+  if (S.sun) { const [fx, fy, c] = S.sun; blob(ctx, fx * W, fy * H, 300, c, 0.75); blob(ctx, fx * W, fy * H, 70, "#ffffff", 0.9); }
+  clouds(ctx, R, S);
+  skyline(ctx, R, S, hy + 4, 70, 190);
+  blocks(ctx, R, S, hy + 8, vx);
+  const hz = ctx.createLinearGradient(0, hy - 90, 0, hy + 30); hz.addColorStop(0, rgba(S.sky[2], 0)); hz.addColorStop(1, rgba(S.sky[2], S.haze || 0.22));
+  ctx.fillStyle = hz; ctx.fillRect(0, hy - 90, W, 120);
+  const rd = road(ctx, S, hy, vx);
+  fence(ctx, S, rd, hy);
+  poles(ctx, R, S, hy);
+  if (S.sign) lampSign(ctx, hy);
+  if (S.lamps) lamps(ctx, rd, hy);
+  if (S.hedge) for (let i = 0; i < 46; i++) blob(ctx, R() * W * 0.32, hy + R() * 40 - 10, 26 + R() * 40, S.bl[Math.floor(R() * S.bl.length)], 0.95);
+  // trees / blossoms
+  tree(ctx, R, S, W * (0.05 + R() * 0.1), H * 0.8, -Math.PI / 2 + 0.2, 115, 17, 6, true);
+  if (S.over) tree(ctx, R, S, -30, -30, Math.PI / 3.3, 140, 18, 6, false);
+  if (S.over && R() > 0.4) tree(ctx, R, S, W + 30, -20, Math.PI * 0.72, 130, 16, 6, false);
+  if (S.petals) for (let i = 0; i < 70; i++) {
+    ctx.save(); ctx.translate(R() * W, R() * H); ctx.rotate(R() * TAU);
+    ctx.fillStyle = rgba(S.petals, 0.55 + R() * 0.4); ctx.beginPath(); ctx.ellipse(0, 0, 3 + R() * 5, 2 + R() * 3, 0, 0, TAU); ctx.fill(); ctx.restore();
+  }
+  blob(ctx, W * 0.25, -40, 520, "#ffffff", S.lit ? 0.05 : 0.16);
+}
+
+async function drawBackground(ctx, R) {
+  // your own photos: put .jpg/.png/.webp in  scripts/events/welcome_bg/  (mixed in with the drawn scenes)
+  const dir = path.join(__dirname, "welcome_bg");
+  try {
+    const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /\.(jpe?g|png|webp)$/i.test(f)) : [];
+    if (files.length && R() < 0.5 + Math.min(0.4, files.length * 0.05)) {
+      const img = await loadImage(path.join(dir, files[Math.floor(R() * files.length)]));
+      const s = Math.max(W / img.width, H / img.height);
+      ctx.drawImage(img, (W - img.width * s) / 2, (H - img.height * s) / 2, img.width * s, img.height * s);
+      ctx.fillStyle = "rgba(0,0,0,0.18)"; ctx.fillRect(0, 0, W, H);
+      return { a: "#ffd0e0", b: "#a9d0ff" };
+    }
+  } catch (e) { }
+  const S = SCENES[Math.floor(R() * SCENES.length)];
+  try { drawScene(ctx, R, S); }
+  catch (e) {
+    console.log("[welcome] scene error:", e.message);
+    const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, S.sky[0]); g.addColorStop(1, S.sky[2]); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  return { a: S.a, b: S.b };
+}
+
+/* ---------- background pool: scenes are pre-drawn in the background, so a join never waits for them ---------- */
+const bgPool = []; let poolBusy = false;
+async function fillPool() {
+  if (poolBusy || !createCanvas) return;
+  poolBusy = true;
+  try {
+    while (bgPool.length < 3) {
+      const c = createCanvas(W, H), cx = c.getContext("2d");
+      const th = await drawBackground(cx, rng((Date.now() ^ (Math.random() * 1e9)) >>> 0));
+      bgPool.push({ canvas: c, th });
+      await new Promise(r => setTimeout(r, 80));
+    }
+  } catch (e) { console.log("[welcome] pool error:", e.message); }
+  poolBusy = false;
+}
+
+async function avatarOf(uid) {
+  const url = `https://graph.facebook.com/${uid}/picture?width=512&height=512&access_token=6628568379%7Cc1e620fa708a1d5696fb991c1bde5662`;
+  try { const r = await axios.get(url, { responseType: "arraybuffer", timeout: 15000 }); return await loadImage(Buffer.from(r.data)); }
+  catch (e) { const c = createCanvas(256, 256), x = c.getContext("2d"); const g = x.createLinearGradient(0, 0, 256, 256); g.addColorStop(0, "#7c3aed"); g.addColorStop(1, "#06b6d4"); x.fillStyle = g; x.fillRect(0, 0, 256, 256); return c; }
+}
+
+/* ---------- safe bot nickname sync from config.nickNameBot ---------- */
+global.__welcomeNickState = global.__welcomeNickState || new Map();
+
+function readConfigNickNameBot() {
+  const candidates = [
+    path.join(process.cwd(), "config.json"),
+    path.resolve(__dirname, "../../config.json"),
+    path.resolve(__dirname, "../config.json")
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const raw = fs.readFileSync(cfgPath, "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.nickNameBot === "string" && parsed.nickNameBot.trim()) {
+          return parsed.nickNameBot.trim();
+        }
+      }
+    } catch (e) {
+      console.log("[welcome] config.json read warning:", cfgPath, e.message);
+    }
+  }
+  return null;
+}
+
+function resolveBotNickname(ctxArg = {}) {
+  const fromGlobal =
+    (global.GoatBot && global.GoatBot.config && global.GoatBot.config.nickNameBot) ||
+    (global.client && global.client.config && global.client.config.nickNameBot) ||
+    (ctxArg.config && ctxArg.config.nickNameBot) ||
+    "";
+  if (typeof fromGlobal === "string" && fromGlobal.trim()) {
+    return fromGlobal.trim().slice(0, 60);
+  }
+  const fromFile = readConfigNickNameBot();
+  if (fromFile) return fromFile.slice(0, 60);
+  return null;
+}
+
+function callNicknameFn(changeFn, nick, threadID, botID) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+    try {
+      const ret = changeFn(nick, threadID, botID, (err, res) => done(err, res));
+      if (ret && typeof ret.then === "function") {
+        ret.then(v => done(null, v), e => done(e));
+      } else if (changeFn.length < 4) {
+        setTimeout(() => done(null, ret), 350);
+      }
+    } catch (e) {
+      done(e);
+    }
+  });
+}
+
+async function syncBotNickname(api, threadID, botID, opts = {}) {
+  if (!api || !threadID || !botID) return;
+  const changeFn = typeof api.changeNickname === "function"
+    ? api.changeNickname.bind(api)
+    : (typeof api.setNickname === "function" ? api.setNickname.bind(api) : null);
+  if (!changeFn) {
+    console.log("[welcome] nickname API not supported by current FCA");
+    return;
+  }
+
+  const desiredNick = resolveBotNickname(opts.ctx);
+  if (!desiredNick) {
+    console.log("[welcome] nickNameBot is empty or not found in config.json");
+    return;
+  }
+
+  const now = Date.now();
+  const prev = global.__welcomeNickState.get(threadID);
+  if (!opts.force && prev && prev.nick === desiredNick && now - prev.ts < NICKNAME_COOLDOWN_MS) {
+    return;
+  }
+
+  try {
+    await callNicknameFn(changeFn, desiredNick, threadID, botID);
+    global.__welcomeNickState.set(threadID, { nick: desiredNick, ts: now });
+    console.log(`[welcome] bot nickname updated in ${threadID} -> ${desiredNick}`);
+  } catch (err) {
+    global.__welcomeNickState.set(threadID, { nick: desiredNick, ts: now });
+    console.log("[welcome] bot nickname update failed:", err && (err.message || err.errorDescription || err));
+  }
+}
+
+/* ---------- fixed picture (drawn ONCE) ---------- */
+async function drawBase(d) {
+  const canvas = createCanvas(W, H), ctx = canvas.getContext("2d");
+  const pooled = bgPool.shift();
+  let th;
+  if (pooled) { ctx.drawImage(pooled.canvas, 0, 0); th = pooled.th; }
+  else th = await drawBackground(ctx, rng((Date.now() ^ (Math.random() * 1e9)) >>> 0));
+  setTimeout(fillPool, 300);
+
+  // full-bleed depth: dark scrim on the text side + vignette
+  const sc = ctx.createLinearGradient(0, 0, W, 0);
+  sc.addColorStop(0, "rgba(0,0,0,0.10)"); sc.addColorStop(0.42, "rgba(0,0,0,0.40)"); sc.addColorStop(1, "rgba(0,0,0,0.55)");
+  ctx.fillStyle = sc; ctx.fillRect(0, 0, W, H);
+  const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, W * 0.78);
+  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.45)");
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+
+  // diagonal glass shine
+  ctx.save(); ctx.globalAlpha = 0.10; ctx.fillStyle = "#ffffff";
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(W * 0.55, 0); ctx.lineTo(0, H * 0.75); ctx.closePath(); ctx.fill(); ctx.restore();
+
+  // thin glowing frame, edge to edge
+  ctx.save(); rr(ctx, 14, 14, W - 28, H - 28, 30);
+  ctx.shadowColor = th.a; ctx.shadowBlur = 18; ctx.lineWidth = 2.5; ctx.strokeStyle = th.a; ctx.stroke(); ctx.restore();
+
+  // glass info card on the right
+  ctx.save(); rr(ctx, 448, 62, W - 448 - 44, H - 124, 30);
+  ctx.fillStyle = "rgba(10,14,34,0.55)"; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,0.30)"; ctx.stroke(); ctx.restore();
+
+  // avatar glow + picture
+  const gl = ctx.createRadialGradient(CX, CY, AR, CX, CY, AR + 110);
+  gl.addColorStop(0, th.a + "55"); gl.addColorStop(1, th.a + "00");
+  ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(CX, CY, AR + 110, 0, TAU); ctx.fill();
+  ctx.save(); ctx.beginPath(); ctx.arc(CX, CY, AR, 0, TAU); ctx.clip();
+  ctx.drawImage(d.avatar, CX - AR, CY - AR, AR * 2, AR * 2); ctx.restore();
+  ctx.lineWidth = 4; ctx.strokeStyle = "#ffffff"; ctx.beginPath(); ctx.arc(CX, CY, AR, 0, TAU); ctx.stroke();
+  ctx.lineWidth = 9; ctx.strokeStyle = "rgba(0,0,0,0.30)"; ctx.beginPath(); ctx.arc(CX, CY, AR + 13, 0, TAU); ctx.stroke();
+  ctx.lineWidth = 1.2; ctx.strokeStyle = "rgba(255,255,255,0.30)"; ctx.beginPath(); ctx.arc(CX, CY, AR + 13, 0, TAU); ctx.stroke();
+
+  // text
+  const tx = 486, maxW = 440;
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  const tg = ctx.createLinearGradient(tx, 0, tx + 400, 0); tg.addColorStop(0, "#ffffff"); tg.addColorStop(1, th.a);
+  ctx.save(); ctx.shadowColor = th.a; ctx.shadowBlur = 24; ctx.font = "bold 76px sans-serif"; ctx.fillStyle = tg; ctx.fillText("WELCOME", tx, 170); ctx.restore();
+  ctx.fillStyle = th.b; ctx.font = "23px sans-serif"; ctx.fillText("✦  to our family  ✦", tx + 4, 208);
+
+  ctx.save(); ctx.shadowColor = "rgba(0,0,0,0.6)"; ctx.shadowBlur = 8;
+  fit(ctx, d.name, maxW, 48); ctx.fillStyle = "#ffffff"; ctx.fillText(d.name, tx, 285);
+  fit(ctx, d.group, maxW, 27, "normal"); ctx.fillStyle = "#f3f4f6"; ctx.fillText("📍 " + d.group, tx, 330);
+  ctx.restore();
+
+  const chip = (x, y, text) => {
+    fit(ctx, text, maxW - 40, 20); const w = ctx.measureText(text).width + 36;
+    rr(ctx, x, y, w, 42, 21); ctx.fillStyle = "rgba(255,255,255,0.16)"; ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = th.a; ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.fillText(text, x + 18, y + 28); return w;
+  };
+  chip(tx, 350, `MEMBER #${d.count}`);
+  chip(tx, 402, `INVITED BY ${d.inviter}`);
+
+  ctx.textAlign = "center"; ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.font = "18px sans-serif";
+  ctx.fillText("Enjoy your stay  •  Be kind  •  Have fun", (448 + W - 44) / 2, 482);
+  return { canvas, th };
+}
+
+/* ---------- the ONLY moving part: circles around the avatar ---------- */
+// ONE ring made of 50 small marks. The marks slide around the profile picture.
+// Rotating by whole "marks" per loop = perfectly seamless, smooth, never stops.
+const RING_N = 50, RING_SPEED = 4; // 4 marks of travel per loop
+function hexRgb(h) { h = h.replace("#", ""); if (h.length === 3) h = h.split("").map(c => c + c).join(""); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; }
+function mix(c1, c2, k) { const a = hexRgb(c1), b = hexRgb(c2); return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * k)).join(",")})`; }
+
+function drawRings(ctx, t, th) {
+  const step = TAU / RING_N, off = t * RING_SPEED * step, rad = AR + 13;
+  ctx.save(); ctx.translate(CX, CY); ctx.lineCap = "round";
+  for (let i = 0; i < RING_N; i++) {
+    const ang = i * step + off;                       // where the mark is now
+    const k = 0.5 + 0.5 * Math.sin(ang * 2);          // colour depends on position (a -> b -> a ...)
+    const col = mix(th.a, th.b, k);
+    const len = step * 0.58;                          // mark length
+    ctx.shadowColor = col; ctx.shadowBlur = 5;
+    ctx.strokeStyle = col; ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.arc(0, 0, rad, ang, ang + len); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+async function makeCard(d) {
+  const t0 = d.t0 || Date.now();
+  const { canvas: base, th } = await drawBase(d);
+  const canvas = createCanvas(W, H), ctx = canvas.getContext("2d");
+  const enc = getEncoder();
+  const frame = t => { ctx.drawImage(base, 0, 0); drawRings(ctx, t, th); };
+  const still = () => { frame(0.08); return { buf: canvas.toBuffer("image/png"), ext: "png" }; };
+  if (!enc) return still();
+
+  const small = createCanvas(OW, OH), sctx = small.getContext("2d");
+  const grab = t => { frame(t); sctx.drawImage(canvas, 0, 0, OW, OH); return sctx; };
+  const tooSlow = i => i < FRAMES - 1 && Date.now() - t0 > 7500;   // slow host -> send a still picture instead of nothing
+
+  if (enc.type === 2) {
+    const e = new enc.E(OW, OH, "neuquant", false);
+    e.start(); e.setRepeat(0); e.setDelay(DELAY); e.setQuality(25);
+    for (let i = 0; i < FRAMES; i++) {
+      e.addFrame(grab(i / FRAMES));
+      if (tooSlow(i)) { console.log("[welcome] GIF too slow, sending still picture"); return still(); }
+    }
+    e.finish();
+    return { buf: e.out.getData(), ext: "gif" };
+  }
+  const e = new enc.E(OW, OH);
+  const stream = e.createReadStream(), chunks = [];
+  const done = new Promise(res => { stream.on("data", c => chunks.push(c)); stream.on("end", res); });
+  e.start(); e.setRepeat(0); e.setDelay(DELAY); e.setQuality(25);
+  for (let i = 0; i < FRAMES; i++) {
+    e.addFrame(grab(i / FRAMES));
+    if (tooSlow(i)) { console.log("[welcome] GIF too slow, sending still picture"); return still(); }
+  }
+  e.finish(); await done;
+  return { buf: Buffer.concat(chunks), ext: "gif" };
+}
 
 module.exports = {
   config: {
     name: "welcome",
-    version: "8.0",
-    author: "EryXenX",
-    category: "events"
+    aliases: [],
+    version: "5.1",
+    author: "Zihad",
+    countDown: 0,
+    role: 0,
+    description: { en: "Auto welcome picture for new members + safe bot nickname sync" },
+    shortDescription: { en: "Auto welcome picture" },
+    category: "events",
+    guide: { en: "Works automatically when someone joins the group." }
   },
 
-  langs: {
-    en: {
-      defaultWelcomeMessage: "𝗪𝗲𝗹𝗰𝗼𝗺𝗲 {userName} 🎉\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n✦ Glad to have you here! Enjoy your stay and make great memories 🌸",
-      botAddedMessage:
-        "━━━━━━━━━━━━━━━━━━━\n🤖 ᴛʜᴀɴᴋ ʏᴏᴜ ғᴏʀ ᴀᴅᴅɪɴɢ ᴍᴇ ᴛᴏ ᴛʜᴇ ɢʀᴏᴜᴘ! 💖\n\n⚙️ ʙᴏᴛ ᴘʀᴇꜰɪx : /\n📜 ᴛʏᴘᴇ /help ᴛᴏ sᴇᴇ ᴀʟʟ ᴄᴏᴍᴍᴀɴᴅs\n\n✨ ʟᴇᴛ's ᴍᴀᴋᴇ ᴛʜɪs ɢʀᴏᴜᴘ ᴇᴠᴇɴ ᴍᴏʀᴇ ꜰᴜɴ ᴛᴏɢᴇᴛʜᴇʀ! 😄\n━━━━━━━━━━━━━━━━━━━"
-    }
-  },
-
-  onStart: async ({ threadsData, message, event, api, usersData, getLang }) => {
+  onStart: async (ctx) => {
+   const { api, event, message, usersData, threadsData } = ctx;
+   try {
     if (event.logMessageType !== "log:subscribe") return;
-
+    const seenKey = [event.threadID, event.author, event.timestamp || "", (event.logMessageData.addedParticipants || []).map(u => u.userFbId).join(",")].join("|");
+    global.__welcomeSeen = global.__welcomeSeen || new Set();
+    if (global.__welcomeSeen.has(seenKey)) return;
+    global.__welcomeSeen.add(seenKey);
+    setTimeout(() => global.__welcomeSeen.delete(seenKey), 60000);
+    const t0 = Date.now();
+    console.log("[welcome] v5.1 triggered in thread", event.threadID);
     const { threadID } = event;
-    const threadData = await threadsData.get(threadID);
-    if (!threadData.settings.sendWelcomeMessage) return;
+    const botID = api.getCurrentUserID();
+    const rawAdded = event.logMessageData.addedParticipants || [];
+    const botAdded = rawAdded.some(u => String(u.userFbId) === String(botID));
+    const added = rawAdded.filter(u => String(u.userFbId) !== String(botID));
 
-    const addedMembers = event.logMessageData.addedParticipants;
-    const threadName   = threadData.threadName || "our group";
-    const prefix       = global.utils.getPrefix(threadID);
-    const inviterID    = event.author;
-
-    for (const user of addedMembers) {
-      const userID = user.userFbId;
-      const botID  = api.getCurrentUserID();
-
-      if (userID == botID) {
-        if (nickNameBot) await api.changeNickname(nickNameBot, threadID, botID);
-        return message.send(getLang("botAddedMessage", prefix));
-      }
-
-      const userName    = user.fullName;
-      const inviterName = await usersData.getName(inviterID);
-      const memberCount = event.participantIDs.length;
-
-      let { welcomeMessage = getLang("defaultWelcomeMessage") } = threadData.data;
-      welcomeMessage = welcomeMessage
-        .replace(/\{userName\}/g,    userName)
-        .replace(/\{userTag\}/g,     userName)
-        .replace(/\{threadName\}/g,  threadName)
-        .replace(/\{memberCount\}/g, memberCount)
-        .replace(/\{inviterName\}/g, inviterName);
-
-      let welcomeImagePath = null;
-      try {
-        welcomeImagePath = await createWelcomeCard({
-          userName, threadName, memberCount,
-          inviterName, newUserID: userID,
-          inviterID, threadID, api
-        });
-      } catch (err) {
-        console.error("Welcome image creation failed:", err);
-      }
-
-      const form = {
-        body:     welcomeMessage,
-        mentions: [{ tag: userName, id: userID }]
-      };
-
-      if (welcomeImagePath && fs.existsSync(welcomeImagePath)) {
-        form.attachment = fs.createReadStream(welcomeImagePath);
-      } else if (threadData.data.welcomeAttachment) {
-        const attachments = threadData.data.welcomeAttachment
-          .map(f => drive.getFile(f, "stream"));
-        form.attachment = (await Promise.allSettled(attachments))
-          .filter(({ status }) => status === "fulfilled")
-          .map(({ value }) => value);
-      }
-
-      message.send(form);
-
-      if (welcomeImagePath && fs.existsSync(welcomeImagePath)) {
-        setTimeout(() => { try { fs.unlinkSync(welcomeImagePath); } catch (_) {} }, 5000);
-      }
+    // Case A: Bot itself was just added to the GC -> set bot's own nickname from config.nickNameBot
+    if (botAdded) {
+      await syncBotNickname(api, threadID, botID, { force: true, ctx });
     }
+
+    if (!added.length) return;
+
+    // 1) gather everything in parallel (fast) - avatar download starts right now
+    const avatarP = avatarOf(added[0].userFbId);
+    const nameOf = async u => u.fullName || (await usersData.getName(u.userFbId).catch(() => "New Member"));
+    const [info, inviterName, names] = await Promise.all([
+      api.getThreadInfo(threadID).catch(() => null),
+      usersData.getName(event.author).catch(() => "Someone"),
+      Promise.all(added.map(nameOf))
+    ]);
+    let group = (info && info.threadName) || "";
+    if (!group) { try { group = (await threadsData.get(threadID, "threadName")) || ""; } catch (_) { } }
+    group = group || "this group";
+    const count = info && info.participantIDs ? info.participantIDs.length : "?";
+    const inviter = inviterName || "Someone";
+    const mentions = added.map((u, i) => ({ tag: names[i], id: u.userFbId }));
+
+    // Also keep bot nickname synced when other members join (respecting cooldown)
+    syncBotNickname(api, threadID, botID, { ctx });
+
+    // 2) text
+    const body = `👋 স্বাগতম ${names.join(", ")}!\n🏠 ${group} গ্রুপে তোমাকে অভিনন্দন।\n👥 তুমি এই গ্রুপের ${count} নম্বর মেম্বার।\nভালো সময় কাটুক! 💜`;
+
+    // 3) picture (max 20 sec wait - if slower, the text goes alone so welcome is never late)
+    let out = null;
+    try {
+      await fs.ensureDir(path.join(__dirname, "tmp"));
+      const card = await Promise.race([
+        avatarP.then(avatar => makeCard({ avatar, name: names[0], group, count, inviter, t0 })),
+        new Promise(res => setTimeout(() => res(null), 20000))
+      ]);
+      if (card) {
+        console.log(`[welcome] card ${card.ext} ready in ${Date.now() - t0}ms`);
+        out = path.join(__dirname, "tmp", `welcome_${threadID}_${Date.now()}.${card.ext}`);
+        await fs.writeFile(out, card.buf);
+      } else console.log("[welcome] card too slow, sending text only");
+    } catch (e) { out = null; console.log("[welcome] card error:", e.message); }
+
+    // 4) ONE message: text + picture together
+    const msg = { body, mentions };
+    if (out) msg.attachment = fs.createReadStream(out);
+    try { await message.send(msg); }
+    catch (e) {
+      console.log("[welcome] send error:", e.message);
+      try { await message.send({ body, mentions }); } catch (e2) { console.log("[welcome] text send error:", e2.message); }
+    }
+    if (out) setTimeout(() => Promise.resolve(fs.remove(out)).catch(() => { }), 15000);
+   } catch (err) { console.log("[welcome] fatal error:", err && err.stack || err); }
   }
 };
 
-const ACCESS_TOKEN = "6628568379%7Cc1e620fa708a1d5696fb991c1bde5662";
+// also works if the file was installed in scripts/cmds (command mode)
+module.exports.onEvent = module.exports.onStart;
 
-async function downloadHighQualityProfile(userID) {
-  try {
-    const url = `https://graph.facebook.com/${userID}/picture?width=500&height=500&access_token=${ACCESS_TOKEN}`;
-    const res = await axios({ method: 'GET', url, responseType: 'arraybuffer', timeout: 10000 });
-    return Buffer.from(res.data, 'binary');
-  } catch { return null; }
-}
-
-async function downloadImage(url) {
-  try {
-    const res = await axios({ method: 'GET', url, responseType: 'arraybuffer', timeout: 10000 });
-    return Buffer.from(res.data, 'binary');
-  } catch { return null; }
-}
-
-async function getGroupImage(threadID, api) {
-  try {
-    const info = await api.getThreadInfo(threadID);
-    if (info.imageSrc) {
-      const res = await axios({ method: 'GET', url: info.imageSrc, responseType: 'arraybuffer', timeout: 10000 });
-      return Buffer.from(res.data, 'binary');
-    }
-  } catch {}
-  return null;
-}
-
-function unicodeToPlain(str) {
-  if (!str) return '';
-
-  const ranges = [
-    [0x1D400, 0x1D419, 'A'], [0x1D41A, 0x1D433, 'a'],
-    [0x1D434, 0x1D44D, 'A'], [0x1D44E, 0x1D467, 'a'],
-    [0x1D468, 0x1D481, 'A'], [0x1D482, 0x1D49B, 'a'],
-    [0x1D5D4, 0x1D5ED, 'A'], [0x1D5EE, 0x1D607, 'a'],
-    [0x1D63C, 0x1D655, 'A'], [0x1D656, 0x1D66F, 'a'],
-    [0x1D7CE, 0x1D7D7, '0'],
-    [0xFF21, 0xFF3A, 'A'], [0xFF41, 0xFF5A, 'a'],
-    [0xFF10, 0xFF19, '0'],
-    [0x24B6, 0x24CF, 'A'], [0x24D0, 0x24E9, 'a'],
-  ];
-
-  const singles = {
-    0x1D49C: 'A', 0x212C: 'B', 0x2102: 'C', 0x2145: 'D',
-    0x2130: 'E', 0x2131: 'F', 0x210A: 'g', 0x210B: 'H',
-    0x2110: 'I', 0x2111: 'I', 0x2112: 'L', 0x2113: 'l',
-    0x2115: 'N', 0x2118: 'P', 0x211A: 'Q', 0x211B: 'R',
-    0x211C: 'R', 0x2124: 'Z', 0x2128: 'Z',
-    0x2070: '0', 0x00B9: '1', 0x00B2: '2', 0x00B3: '3',
-    0x2074: '4', 0x2075: '5', 0x2076: '6', 0x2077: '7',
-    0x2078: '8', 0x2079: '9',
-  };
-
-  let result = '';
-  for (const char of str) {
-    const cp = char.codePointAt(0);
-
-    if (singles[cp] !== undefined) {
-      result += singles[cp];
-      continue;
-    }
-
-    let mapped = false;
-    for (const [start, end, base] of ranges) {
-      if (cp >= start && cp <= end) {
-        const baseCode = base.codePointAt(0);
-        result += String.fromCodePoint(baseCode + (cp - start));
-        mapped = true;
-        break;
-      }
-    }
-
-    if (!mapped) result += char;
-  }
-  return result;
-}
-
-function safeStr(str) {
-  if (!str) return '';
-  try { return Buffer.from(str, 'latin1').toString('utf8'); } catch { return str; }
-}
-
-function readableText(str) {
-  return unicodeToPlain(safeStr(str));
-}
-
-function ordinal(n) {
-  const s = ['th', 'st', 'nd', 'rd'], v = n % 100;
-  return n + (s[(v - 20) % 10] || s[v] || s[0]);
-}
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
-}
-
-function drawCircleAvatar(ctx, img, cx, cy, r) {
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.closePath();
-  ctx.clip();
-  ctx.drawImage(img, cx - r, cy - r, r * 2, r * 2);
-  ctx.restore();
-}
-
-function fitText(ctx, text, maxPx, maxSize = 34, minSize = 14, bold = true) {
-  let t = text;
-  let size = maxSize;
-  const w = bold ? 'bold' : '400';
-  ctx.font = `${w} ${size}px "Segoe UI", Arial`;
-  while (ctx.measureText(t).width > maxPx && size > minSize) {
-    size--;
-    ctx.font = `${w} ${size}px "Segoe UI", Arial`;
-  }
-  if (ctx.measureText(t).width > maxPx) {
-    while (ctx.measureText(t + '…').width > maxPx && t.length > 1) t = t.slice(0, -1);
-    t += '…';
-  }
-  return { text: t, size };
-}
-
-async function createWelcomeCard({
-  userName, threadName, memberCount,
-  inviterName, newUserID, inviterID, threadID, api
-}) {
-  const W = 1200, H = 630;
-  const canvas = createCanvas(W, H);
-  const ctx    = canvas.getContext('2d');
-
-  async function loadProfile(uid) {
-    const buf = await downloadHighQualityProfile(uid);
-    if (buf) return loadImage(buf).catch(() => null);
-    try {
-      const info = await api.getUserInfo([uid]);
-      const src  = info[uid]?.thumbSrc;
-      if (src) { const b2 = await downloadImage(src); if (b2) return loadImage(b2).catch(() => null); }
-    } catch {}
-    return null;
-  }
-
-  const [newUserImg, inviterImg, groupImg] = await Promise.all([
-    loadProfile(newUserID),
-    loadProfile(inviterID),
-    getGroupImage(threadID, api).then(b => b ? loadImage(b).catch(() => null) : null)
-  ]);
-
-  const safeUser    = readableText(userName);
-  const safeInviter = readableText(inviterName);
-  const safeGroup   = readableText(threadName);
-
-  ctx.fillStyle = '#09090f';
-  ctx.fillRect(0, 0, W, H);
-
-  const rng = s => { let x = Math.sin(s) * 10000; return x - Math.floor(x); };
-  ctx.fillStyle = 'rgba(255,255,255,0.014)';
-  for (let i = 0; i < 280; i++) {
-    ctx.beginPath();
-    ctx.arc(rng(i * 2.3) * W, rng(i * 4.7) * H, rng(i * 7.1) * 1.3 + 0.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const splitX = Math.round(W * 0.385);
-  const PAD    = 44;  
-
-  ctx.fillStyle = '#0d0d16';
-  ctx.fillRect(0, 0, splitX, H);
-
-  {
-    const g = ctx.createLinearGradient(splitX - 1, 0, splitX + 28, 0);
-    g.addColorStop(0, 'rgba(255,255,255,0.10)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(splitX - 1, 0, 30, H);
-  }
-
-  {
-    const lh = H * 0.52, ly = (H - lh) / 2;
-    const g  = ctx.createLinearGradient(0, ly, 0, ly + lh);
-    g.addColorStop(0,   'rgba(46,204,113,0)');
-    g.addColorStop(0.4, 'rgba(46,204,113,0.8)');
-    g.addColorStop(0.6, 'rgba(46,204,113,0.8)');
-    g.addColorStop(1,   'rgba(46,204,113,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, ly, 3, lh);
-  }
-
-  {
-    const rCX = splitX + (W - splitX) * 0.5;
-    const g   = ctx.createRadialGradient(rCX, H * 0.42, 0, rCX, H * 0.42, 380);
-    g.addColorStop(0, 'rgba(50,110,255,0.055)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(splitX, 0, W - splitX, H);
-  }
-
-  ctx.save();
-  ctx.shadowColor = 'rgba(80,160,255,0.28)'; ctx.shadowBlur = 22;
-  ctx.strokeStyle = 'rgba(80,160,255,0.2)';  ctx.lineWidth  = 2;
-  roundRect(ctx, 6, 6, W - 12, H - 12, 18);
-  ctx.stroke();
-  ctx.restore();
-
-  const leftCX  = splitX / 2;
-  const avatarR = 115;
-  const avatarY = H / 2 - 18;
-
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.font      = '600 17px "Segoe UI", Arial';
-  ctx.fillStyle = 'rgba(46,204,113,0.85)';
-  ctx.letterSpacing = '2px';
-  ctx.fillText('N E W   M E M B E R', leftCX, 50);
-  ctx.restore();
-
-  ctx.save();
-  ctx.shadowColor = 'rgba(46,204,113,0.6)'; ctx.shadowBlur = 32;
-  ctx.strokeStyle = 'rgba(46,204,113,0.9)'; ctx.lineWidth  = 3.5;
-  ctx.beginPath(); ctx.arc(leftCX, avatarY, avatarR + 8, 0, Math.PI * 2); ctx.stroke();
-  ctx.restore();
-
-  ctx.strokeStyle = 'rgba(255,255,255,0.05)'; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.arc(leftCX, avatarY, avatarR + 17, 0, Math.PI * 2); ctx.stroke();
-
-  if (newUserImg) {
-    drawCircleAvatar(ctx, newUserImg, leftCX, avatarY, avatarR);
-  } else {
-    ctx.fillStyle = '#161628';
-    ctx.beginPath(); ctx.arc(leftCX, avatarY, avatarR, 0, Math.PI * 2); ctx.fill();
-    ctx.save();
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = `bold ${Math.round(avatarR * 0.7)}px Arial`;
-    ctx.fillStyle = 'rgba(255,255,255,0.15)';
-    ctx.fillText('👤', leftCX, avatarY);
-    ctx.restore();
-  }
-
-  {
-    const maxW = splitX - 32;
-    ctx.save();
-    ctx.textAlign = 'center';
-    const { text, size } = fitText(ctx, safeUser, maxW, 34, 15);
-    ctx.font      = `bold ${size}px "Segoe UI", Arial`;
-    ctx.fillStyle = '#f0f0f8';
-    ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 8;
-    ctx.fillText(text, leftCX, avatarY + avatarR + 40);
-    ctx.restore();
-  }
-
-  {
-    const dy = avatarY + avatarR + 57;
-    const dw = splitX * 0.44;
-    const g  = ctx.createLinearGradient(leftCX - dw / 2, 0, leftCX + dw / 2, 0);
-    g.addColorStop(0, 'transparent'); g.addColorStop(0.5, 'rgba(255,255,255,0.1)'); g.addColorStop(1, 'transparent');
-    ctx.strokeStyle = g; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(leftCX - dw / 2, dy); ctx.lineTo(leftCX + dw / 2, dy); ctx.stroke();
-  }
-
-  {
-    const bText = `✦  ${ordinal(memberCount)} Member  ✦`;
-    ctx.save();
-    ctx.font = 'bold 17px "Segoe UI", Arial';
-    ctx.textAlign = 'center';
-    const bw = ctx.measureText(bText).width + 32;
-    const bh = 36, bx = leftCX - bw / 2, by = avatarY + avatarR + 70;
-
-    const bg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
-    bg.addColorStop(0, 'rgba(46,204,113,0.07)');
-    bg.addColorStop(0.5, 'rgba(46,204,113,0.20)');
-    bg.addColorStop(1, 'rgba(46,204,113,0.07)');
-    ctx.fillStyle = bg;
-    roundRect(ctx, bx, by, bw, bh, 9); ctx.fill();
-
-    ctx.strokeStyle = 'rgba(46,204,113,0.5)'; ctx.lineWidth = 1.5;
-    roundRect(ctx, bx, by, bw, bh, 9); ctx.stroke();
-
-    ctx.fillStyle = 'rgba(46,204,113,0.92)';
-    ctx.fillText(bText, leftCX, by + 24);
-    ctx.restore();
-  }
-
-  const rX     = splitX + PAD;
-  const rRight = W - PAD;         
-  const rW     = rRight - rX;     
-
-  ctx.save();
-  ctx.textAlign = 'left';
-  ctx.font      = 'bold 40px "Segoe UI", Arial';
-  const wGrad = ctx.createLinearGradient(rX, 0, rX + 500, 0);
-  wGrad.addColorStop(0, '#ffffff');
-  wGrad.addColorStop(1, 'rgba(255,255,255,0.55)');
-  ctx.fillStyle   = wGrad;
-  ctx.shadowColor = 'rgba(255,255,255,0.15)'; ctx.shadowBlur = 12;
-  ctx.fillText('Welcome To Our Group', rX, 90);
-  ctx.restore();
-
-  ctx.save();
-  ctx.shadowColor = 'rgba(100,200,255,0.8)'; ctx.shadowBlur = 10;
-  ctx.strokeStyle = 'rgba(100,200,255,0.8)'; ctx.lineWidth  = 3;
-  ctx.beginPath(); ctx.moveTo(rX, 102); ctx.lineTo(rX + 130, 102); ctx.stroke();
-  ctx.restore();
-
-  const groupSecY = 155;
-  const gAvSize   = 90;   
-
-  ctx.save();
-  ctx.textAlign = 'left'; ctx.font = '500 12px "Segoe UI", Arial';
-  ctx.fillStyle = 'rgba(0,200,255,0.55)';
-  ctx.fillText('G R O U P', rX, groupSecY);
-  ctx.restore();
-
-  const gAx = rX, gAy = groupSecY + 14;
-
-  if (groupImg) {
-    ctx.save();
-    roundRect(ctx, gAx, gAy, gAvSize, gAvSize, 16);
-    ctx.clip();
-    ctx.drawImage(groupImg, gAx, gAy, gAvSize, gAvSize);
-    ctx.restore();
-    ctx.save();
-    ctx.strokeStyle = 'rgba(0,200,255,0.5)'; ctx.lineWidth = 2.5;
-    roundRect(ctx, gAx, gAy, gAvSize, gAvSize, 16); ctx.stroke();
-    ctx.restore();
-  } else {
-    ctx.fillStyle = '#161628';
-    roundRect(ctx, gAx, gAy, gAvSize, gAvSize, 16); ctx.fill();
-    ctx.save();
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '44px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.fillText('🏠', gAx + gAvSize / 2, gAy + gAvSize / 2);
-    ctx.restore();
-  }
-
-  {
-    const gTx  = gAx + gAvSize + 20;
-    const gTw  = rRight - gTx;          
-    const gTcY = gAy + gAvSize / 2;     
-
-    ctx.save();
-    ctx.textAlign = 'left';
-    const { text: gn, size: gs } = fitText(ctx, safeGroup, gTw, 34, 14);
-    ctx.font      = `bold ${gs}px "Segoe UI", Arial`;
-    ctx.fillStyle = '#e8e8f2';
-    ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 6;
-    ctx.fillText(gn, gTx, gTcY + gs * 0.35);
-    ctx.restore();
-  }
-
-  {
-    const sy = gAy + gAvSize + 22;
-    const g  = ctx.createLinearGradient(rX, 0, rRight, 0);
-    g.addColorStop(0, 'rgba(255,255,255,0.10)');
-    g.addColorStop(0.7, 'rgba(255,255,255,0.03)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.strokeStyle = g; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(rX, sy); ctx.lineTo(rRight, sy); ctx.stroke();
-  }
-
-  const invSecY  = gAy + gAvSize + 40;
-  const invAvR   = 52;  
-
-  ctx.save();
-  ctx.textAlign = 'left'; ctx.font = '500 12px "Segoe UI", Arial';
-  ctx.fillStyle = 'rgba(255,215,0,0.5)';
-  ctx.fillText('A D D E D   B Y', rX, invSecY);
-  ctx.restore();
-
-  const invAy  = invSecY + 14;
-  const invCX  = rX + invAvR;
-  const invCY  = invAy + invAvR;
-
-  if (inviterImg) {
-    ctx.save();
-    ctx.shadowColor = 'rgba(255,215,0,0.4)'; ctx.shadowBlur = 18;
-    ctx.strokeStyle = 'rgba(255,215,0,0.65)'; ctx.lineWidth  = 2.5;
-    ctx.beginPath(); ctx.arc(invCX, invCY, invAvR + 4, 0, Math.PI * 2); ctx.stroke();
-    ctx.restore();
-    drawCircleAvatar(ctx, inviterImg, invCX, invCY, invAvR);
-  } else {
-    ctx.fillStyle = '#161628';
-    ctx.beginPath(); ctx.arc(invCX, invCY, invAvR, 0, Math.PI * 2); ctx.fill();
-    ctx.save();
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '34px Arial'; ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.fillText('👤', invCX, invCY);
-    ctx.restore();
-  }
-
-  {
-    const iTx = invCX + invAvR + 20;
-    const iTw = rRight - iTx;
-    ctx.save();
-    ctx.textAlign = 'left';
-    const { text: iname, size: is } = fitText(ctx, safeInviter, iTw, 34, 14);
-    ctx.font      = `bold ${is}px "Segoe UI", Arial`;
-    ctx.fillStyle = '#e8e8f2';
-    ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 6;
-    ctx.fillText(iname, iTx, invCY + is * 0.35);
-    ctx.restore();
-  }
-
-  {
-    const blockY = invAy + invAvR * 2 + 32;
-    const blockH = H - blockY - 44;  
-
-    {
-      const g = ctx.createLinearGradient(rX, 0, rRight, 0);
-      g.addColorStop(0, 'rgba(255,255,255,0.10)');
-      g.addColorStop(0.7, 'rgba(255,255,255,0.03)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.strokeStyle = g; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(rX, blockY - 10); ctx.lineTo(rRight, blockY - 10); ctx.stroke();
-    }
-
-    const pillG = ctx.createLinearGradient(rX, blockY, rRight, blockY + blockH);
-    pillG.addColorStop(0, 'rgba(255,255,255,0.03)');
-    pillG.addColorStop(1, 'rgba(255,255,255,0.01)');
-    ctx.fillStyle = pillG;
-    roundRect(ctx, rX, blockY, rRight - rX, blockH, 14); ctx.fill();
-
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 1;
-    roundRect(ctx, rX, blockY, rRight - rX, blockH, 14); ctx.stroke();
-    ctx.restore();
-
-    const cx = rX + (rRight - rX) / 2;
-    const cy = blockY + blockH / 2;
-
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 22px "Segoe UI", Arial';
-    const pGrad = ctx.createLinearGradient(cx - 120, 0, cx + 120, 0);
-    pGrad.addColorStop(0, 'rgba(255,255,255,0.55)');
-    pGrad.addColorStop(0.4, 'rgba(255,255,255,0.9)');
-    pGrad.addColorStop(0.65, 'rgba(100,200,255,1)');
-    pGrad.addColorStop(1, 'rgba(46,204,113,1)');
-    ctx.fillStyle = pGrad;
-    ctx.shadowColor = 'rgba(100,200,255,0.55)'; ctx.shadowBlur = 16;
-    ctx.fillText('Powered By EryXenX', cx, cy + 8);
-    ctx.restore();
-  }
-
-  ctx.save();
-  ctx.textAlign = 'right'; ctx.font = '400 14px "Segoe UI", Arial';
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  ctx.fillText('Enjoy your stay ✨', W - 28, H - 20);
-  ctx.restore();
-
-  const tempPath = path.join(__dirname, `temp_welcome_${Date.now()}.png`);
-  await fs.writeFile(tempPath, canvas.toBuffer('image/png'));
-  return tempPath;
-}
+if (createCanvas) setTimeout(fillPool, 4000);
